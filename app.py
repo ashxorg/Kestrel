@@ -97,7 +97,17 @@ if not SCORED_PATH.exists() or not METRICS_PATH.exists():
             "python -m src.pipeline", language="bash")
     st.stop()
 
-df, metrics = load_data(SCORED_PATH.stat().st_mtime, METRICS_PATH.stat().st_mtime)
+REQUIRED_SCORED_COLUMNS = {"txn_id", "account_id", "amount", "risk_tier", "triage_score",
+                           "ml_anomaly_score", "is_exception", "audit_reason", "rule_flag"}
+try:
+    df, metrics = load_data(SCORED_PATH.stat().st_mtime, METRICS_PATH.stat().st_mtime)
+    stale = REQUIRED_SCORED_COLUMNS - set(df.columns)
+    if stale or "comparison" not in metrics or "queue" not in metrics:
+        raise ValueError(f"outputs are from an older version (missing: {sorted(stale)[:5]})")
+except Exception as exc:  # never leak a traceback to the dashboard
+    st.error(f"Could not load pipeline outputs: {exc}. Re-run `./run.sh` to rebuild them.",
+             icon=":material/error:")
+    st.stop()
 comparison = {row["approach"]: row for row in metrics["comparison"]}
 queue = metrics["queue"]
 

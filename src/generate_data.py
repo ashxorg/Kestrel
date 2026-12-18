@@ -159,10 +159,21 @@ def _build_accounts(rng: np.random.Generator, n_accounts: int) -> AccountBook:
     )
 
 
+def _day_range(lo: int, n_days: int, tail: int = 0) -> tuple[int, int]:
+    """Clamp a [lo, n_days - tail) day range so short simulations never produce lo >= hi."""
+    hi = max(n_days - tail, 1)
+    return min(lo, hi - 1), hi
+
+
+def _sample(rng: np.random.Generator, pool: np.ndarray, n: int) -> np.ndarray:
+    """Sample without replacement, capped at the pool size (tiny account books)."""
+    return rng.choice(pool, size=min(n, len(pool)), replace=False)
+
+
 def _random_daytime(rng: np.random.Generator, n: int, n_days: int,
                     min_day: int = 0) -> np.ndarray:
     """Draw `n` timestamps (as seconds from START_DATE) with a diurnal profile."""
-    day = rng.integers(min_day, n_days, n)
+    day = rng.integers(*_day_range(min_day, n_days), n)
     hour = rng.choice(24, size=n, p=HOUR_PROBS)
     sec_in_hour = rng.integers(0, 3_600, n)
     return day * 86_400 + hour * 3_600 + sec_in_hour
@@ -196,8 +207,9 @@ def _normal_transactions(rng: np.random.Generator, book: AccountBook, n_normal: 
                          n_days: int) -> list[dict]:
     n_accounts = len(book.account_id)
 
-    # Every account transacts at least 8 times; the rest is activity-weighted.
-    base = np.full(n_accounts, 8)
+    # Every account transacts at least 8 times (fewer for tiny simulations); the
+    # rest is activity-weighted.
+    base = np.full(n_accounts, min(8, n_normal // n_accounts))
     extra = rng.multinomial(n_normal - base.sum(), book.activity / book.activity.sum())
     counts = base + extra
 
@@ -239,10 +251,10 @@ def _legit_bursts(rng: np.random.Generator, book: AccountBook, n_bursts: int,
                   n_days: int) -> list[dict]:
     """Benign rapid-fire activity (transit taps, parking, coffee) -> rule false positives."""
     rows: list[dict] = []
-    accts = rng.choice(np.where(~book.is_business)[0], size=n_bursts, replace=False)
+    accts = _sample(rng, np.where(~book.is_business)[0], n_bursts)
     for i in accts:
         acct, home = book.account_id[i], book.home_country[i]
-        start = rng.integers(1, n_days) * 86_400 + rng.integers(7, 20) * 3_600
+        start = rng.integers(*_day_range(1, n_days)) * 86_400 + rng.integers(7, 20) * 3_600
         offsets = np.sort(rng.uniform(0, 480, 4))
         for off in offsets:
             amt = rng.uniform(2.5, 9.0)
@@ -257,11 +269,11 @@ def _legit_bursts(rng: np.random.Generator, book: AccountBook, n_bursts: int,
 def _inject_velocity(rng: np.random.Generator, book: AccountBook, n_episodes: int,
                      n_days: int) -> list[dict]:
     rows: list[dict] = []
-    accts = rng.choice(len(book.account_id), size=n_episodes, replace=False)
+    accts = _sample(rng, np.arange(len(book.account_id)), n_episodes)
     for i in accts:
         acct, home = book.account_id[i], book.home_country[i]
         size = int(rng.integers(4, 8))
-        start = rng.integers(2, n_days) * 86_400 + rng.integers(0, 86_400 - 900)
+        start = rng.integers(*_day_range(2, n_days)) * 86_400 + rng.integers(0, 86_400 - 900)
         offsets = np.sort(rng.uniform(0, 540, size))  # all inside 9 minutes
         card_testing = rng.random() < 0.5
         for off in offsets:
@@ -280,7 +292,7 @@ def _inject_amount_outliers(rng: np.random.Generator, book: AccountBook, n: int,
                             n_days: int) -> list[dict]:
     rows: list[dict] = []
     # Retail accounts only (a $20k business invoice is not an outlier signal).
-    accts = rng.choice(np.where(~book.is_business)[0], size=n, replace=False)
+    accts = _sample(rng, np.where(~book.is_business)[0], n)
     for i in accts:
         acct, home = book.account_id[i], book.home_country[i]
         # Late enough in the month that the account has an established baseline.
@@ -295,11 +307,11 @@ def _inject_amount_outliers(rng: np.random.Generator, book: AccountBook, n: int,
 def _inject_structuring(rng: np.random.Generator, book: AccountBook, n_episodes: int,
                         n_days: int) -> list[dict]:
     rows: list[dict] = []
-    accts = rng.choice(len(book.account_id), size=n_episodes, replace=False)
+    accts = _sample(rng, np.arange(len(book.account_id)), n_episodes)
     for i in accts:
         acct, home = book.account_id[i], book.home_country[i]
         size = int(rng.integers(3, 6))
-        start = rng.integers(1, n_days - 1) * 86_400 + rng.integers(8, 12) * 3_600
+        start = rng.integers(*_day_range(1, n_days, tail=1)) * 86_400 + rng.integers(8, 12) * 3_600
         offsets = np.sort(rng.uniform(0, 20 * 3_600, size))  # inside 20 hours
         for off in offsets:
             amt = rng.uniform(9_000, 9_999)
@@ -315,7 +327,7 @@ def _inject_foreign_channel(rng: np.random.Generator, book: AccountBook, n: int,
     """Subtle account-takeover: offshore + unusual channel + 1-5am + modest uplift."""
     rows: list[dict] = []
     domestic_retail = np.where((book.foreign_rate == 0) & (~book.is_business))[0]
-    accts = rng.choice(domestic_retail, size=n, replace=False)
+    accts = _sample(rng, domestic_retail, n)
     for i in accts:
         acct, home = book.account_id[i], book.home_country[i]
         # Pick the channel this customer is *least* likely to use.
@@ -323,7 +335,7 @@ def _inject_foreign_channel(rng: np.random.Generator, book: AccountBook, n: int,
         ch = str(book.channels[i][int(np.argmin(usual))])
         if ch == "ATM":
             ch = "Online"
-        day = rng.integers(5, n_days)
+        day = rng.integers(*_day_range(5, n_days))
         seconds = day * 86_400 + rng.integers(1, 5) * 3_600 + rng.integers(0, 3_600)
         amt = book.mean_amount[i] * rng.uniform(1.4, 2.8)
         country = str(rng.choice(OFFSHORE_COUNTRIES))
@@ -339,6 +351,8 @@ def _inject_foreign_channel(rng: np.random.Generator, book: AccountBook, n: int,
 def generate_transactions(seed: int = SEED, n_txns: int = N_TXNS,
                           n_accounts: int = N_ACCOUNTS, n_days: int = N_DAYS) -> pd.DataFrame:
     """Return a deterministic DataFrame of `n_txns` labelled transactions."""
+    if n_accounts < 1 or n_days < 1 or n_txns < 1:
+        raise ValueError("n_txns, n_accounts and n_days must all be >= 1.")
     rng = np.random.default_rng(seed)
     book = _build_accounts(rng, n_accounts)
 
@@ -357,6 +371,9 @@ def generate_transactions(seed: int = SEED, n_txns: int = N_TXNS,
     )
     bursts = _legit_bursts(rng, book, n_of(N_LEGIT_BURSTS), n_days)
     n_normal = n_txns - len(anomalies) - len(bursts)
+    if n_normal < 0:
+        raise ValueError(f"n_txns={n_txns} is too small for the injected anomalies "
+                         f"({len(anomalies) + len(bursts)} rows); use at least 100.")
     normal = _normal_transactions(rng, book, n_normal, n_days)
 
     df = pd.DataFrame(normal + bursts + anomalies)

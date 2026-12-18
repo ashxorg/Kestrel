@@ -18,6 +18,7 @@ Stages
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,13 +69,28 @@ class TriageConfig:
     medium_threshold: float = 40.0
     minutes_per_case: int = 5          # analyst effort per manual review
 
+    def __post_init__(self) -> None:
+        checks = {
+            "contamination in (0, 0.5]": 0 < self.contamination <= 0.5,
+            "n_estimators >= 1": self.n_estimators >= 1,
+            "rule_weight in [0, 1]": 0 <= self.rule_weight <= 1,
+            "ml_only_weight in [0, 1]": 0 <= self.ml_only_weight <= 1,
+            "0 <= medium <= high <= critical <= 100":
+                0 <= self.medium_threshold <= self.high_threshold <= self.critical_threshold <= 100,
+            "minutes_per_case >= 0": self.minutes_per_case >= 0,
+        }
+        bad = [k for k, ok in checks.items() if not ok]
+        if bad:
+            raise ValueError(f"Invalid TriageConfig parameter(s): {bad}")
+
 
 # --------------------------------------------------------------------------- #
 # 1. Feature engineering
 # --------------------------------------------------------------------------- #
 FEATURE_SQL = """
 WITH base AS (
-    SELECT *, CAST(epoch(timestamp) AS BIGINT) AS ts_epoch
+    -- epoch_ms: exact integer milliseconds (CAST(epoch(ts) AS BIGINT) would round)
+    SELECT *, epoch_ms(CAST(timestamp AS TIMESTAMP)) AS ts_ms
     FROM ruled
 ),
 account_profile AS (
@@ -87,17 +103,17 @@ account_profile AS (
     FROM base
 )
 SELECT
-    * EXCLUDE (ts_epoch, account_channel_txns, account_total_txns, account_foreign_share),
-    ln(1 + amount)                                               AS log_amount,
+    * EXCLUDE (ts_ms, account_channel_txns, account_total_txns, account_foreign_share),
+    ln(1 + greatest(amount, 0))                                  AS log_amount,
     -- Robust baseline: the account's median spend (insensitive to the anomalies themselves)
     amount / NULLIF(account_typical_amount, 0)                   AS ratio_to_account_avg,
-    COUNT(*) OVER (PARTITION BY account_id ORDER BY ts_epoch
-                   RANGE BETWEEN 86399 PRECEDING AND CURRENT ROW) AS txns_last_24h,
-    COUNT(*) OVER (PARTITION BY account_id ORDER BY ts_epoch
-                   RANGE BETWEEN 599 PRECEDING AND CURRENT ROW)   AS txns_last_10m,
-    COUNT(*) OVER (PARTITION BY account_id ORDER BY ts_epoch
-                   RANGE BETWEEN 599 PRECEDING AND 599 FOLLOWING) AS txns_window_10m,
-    CASE WHEN amount BETWEEN 9000 AND 9999.99 THEN 1 ELSE 0 END  AS is_near_10k,
+    COUNT(*) OVER (PARTITION BY account_id ORDER BY ts_ms
+                   RANGE BETWEEN 86399999 PRECEDING AND CURRENT ROW)   AS txns_last_24h,
+    COUNT(*) OVER (PARTITION BY account_id ORDER BY ts_ms
+                   RANGE BETWEEN 599999 PRECEDING AND CURRENT ROW)     AS txns_last_10m,
+    COUNT(*) OVER (PARTITION BY account_id ORDER BY ts_ms
+                   RANGE BETWEEN 599999 PRECEDING AND 599999 FOLLOWING) AS txns_window_10m,
+    CASE WHEN amount >= 9000 AND amount < 10000 THEN 1 ELSE 0 END AS is_near_10k,
     CASE WHEN hour(timestamp) < 6 THEN 1 ELSE 0 END              AS is_off_hours,
     1 - account_channel_txns / account_total_txns                AS channel_rarity,
     CASE WHEN is_foreign = 1 THEN 1 - account_foreign_share ELSE 0 END AS foreign_rarity
@@ -113,35 +129,75 @@ def engineer_features(ruled: pd.DataFrame) -> pd.DataFrame:
         df = con.execute(FEATURE_SQL).df()
     int_cols = ["txns_last_24h", "txns_last_10m", "txns_window_10m", "is_near_10k", "is_off_hours"]
     df[int_cols] = df[int_cols].astype("int32")
-    df["ratio_to_account_avg"] = df["ratio_to_account_avg"].fillna(1.0)
+    # A zero/undefined account median makes the ratio NaN/Inf: neutralise to 1x
+    # (the absolute amount is still captured by `amount` / `log_amount`).
+    ratio = df["ratio_to_account_avg"].replace([np.inf, -np.inf], np.nan)
+    df["ratio_to_account_avg"] = ratio.fillna(1.0).astype(float)
+    df[FEATURES] = sanitize_features(df[FEATURES])
     return df
+
+
+def sanitize_features(X: pd.DataFrame) -> pd.DataFrame:
+    """Replace NaN/Inf so the Isolation Forest always receives finite input."""
+    X = X.astype(float).replace([np.inf, -np.inf], np.nan)
+    return X.fillna(X.median(numeric_only=True)).fillna(0.0)
 
 
 # --------------------------------------------------------------------------- #
 # 2. Isolation Forest
 # --------------------------------------------------------------------------- #
 def normalize_scores(raw: np.ndarray) -> np.ndarray:
-    """Min-max scale raw anomaly scores (higher = more anomalous) to 0-100."""
+    """Min-max scale raw anomaly scores (higher = more anomalous) to 0-100.
+
+    NaN-safe: non-finite inputs are scored 0 (+Inf -> 100) and excluded from the
+    scaling range, so one bad value can never turn the whole column into NaN.
+    """
     raw = np.asarray(raw, dtype=float)
-    span = raw.max() - raw.min()
-    if span == 0:
-        return np.zeros_like(raw)
-    return np.clip(100.0 * (raw - raw.min()) / span, 0.0, 100.0)
+    out = np.zeros_like(raw)
+    finite = np.isfinite(raw)
+    if finite.sum() >= 2:
+        lo, hi = raw[finite].min(), raw[finite].max()
+        if hi > lo:
+            out[finite] = 100.0 * (raw[finite] - lo) / (hi - lo)
+    out[np.isposinf(raw)] = 100.0
+    return np.clip(out, 0.0, 100.0)
 
 
 def fit_isolation_forest(df: pd.DataFrame, cfg: TriageConfig = TriageConfig()
-                         ) -> tuple[IsolationForest, np.ndarray, np.ndarray]:
-    """Fit the detector; return (model, 0-100 anomaly score, binary ML flag)."""
-    X = df[FEATURES].astype(float).to_numpy()
+                         ) -> tuple[IsolationForest | None, np.ndarray, np.ndarray, np.ndarray]:
+    """Fit the detector; return (model, 0-100 score, binary ML flag, raw anomaly score).
+
+    The flag is derived from the fitted `offset_` (identical to `predict() == -1`)
+    instead of calling `predict`, which would recompute every tree path (~1.3s on 50k rows).
+    """
+    X = sanitize_features(df[FEATURES]).to_numpy()
+    n = len(X)
+    if n < 2:  # nothing to isolate against
+        zeros = np.zeros(n)
+        return None, zeros, zeros.astype("int8"), zeros
     model = IsolationForest(
         n_estimators=cfg.n_estimators,
         contamination=cfg.contamination,
         random_state=cfg.random_state,
         n_jobs=-1,
     ).fit(X)
-    raw = -model.score_samples(X)               # sklearn: lower = more abnormal -> flip sign
-    ml_flag = (model.predict(X) == -1).astype("int8")
-    return model, normalize_scores(raw), ml_flag
+    scores = model.score_samples(X)             # sklearn: lower = more abnormal
+    ml_flag = (scores < model.offset_).astype("int8")
+    raw = -scores                               # flip sign: higher = more anomalous
+    return model, normalize_scores(raw), ml_flag, raw
+
+
+def ml_flag_from_raw(raw: np.ndarray, contamination: float) -> np.ndarray:
+    """Re-derive the IF flag for any contamination without refitting.
+
+    `score_samples` does not depend on contamination; sklearn sets
+    offset_ = percentile(scores, 100 * c), and percentiles are symmetric under
+    negation, so flag == raw > percentile(raw, 100 * (1 - c)).
+    """
+    raw = np.asarray(raw, dtype=float)
+    if raw.size < 2:
+        return np.zeros(raw.size, dtype="int8")
+    return (raw > np.percentile(raw, 100.0 * (1.0 - contamination))).astype("int8")
 
 
 # --------------------------------------------------------------------------- #
@@ -161,7 +217,11 @@ def rule_severity(df: pd.DataFrame) -> pd.Series:
     burst = df["velocity_peak_10m"].clip(lower=4)
     sev_vel = np.minimum(90, 55 + 10 * (burst - 4)) * df["rule_velocity_spike"]
 
-    prior_ratio = (df["amount"] / df["prior_avg_amount"]).replace([np.inf, -np.inf], np.nan)
+    # A zero prior average makes the ratio +Inf, which correctly caps at max severity;
+    # only an undefined baseline (NaN) contributes nothing.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        prior_ratio = df["amount"].to_numpy(float) / df["prior_avg_amount"].to_numpy(float)
+    prior_ratio = pd.Series(prior_ratio, index=df.index).replace(-np.inf, np.nan)
     sev_amt = (np.minimum(90, 50 + 15 * (prior_ratio - 3).clip(lower=0)).fillna(0)
                * df["rule_amount_outlier"])
 
@@ -223,17 +283,22 @@ def generate_audit_reason(row: pd.Series) -> str:
     findings = []
     if row["rule_structuring"] == 1:
         findings.append(
-            f"Structuring control: {int(row['near_ctr_peak_24h'])} txns of $9,000-$9,999 "
+            f"Structuring control: {int(row['near_ctr_peak_24h'])} txns of $9,000-$9,999.99 "
             f"within 24h, just below the $10k reporting threshold"
         )
     if row["rule_velocity_spike"] == 1:
         findings.append(f"Velocity control: {int(row['velocity_peak_10m'])} txns within 10 minutes")
     if row["rule_amount_outlier"] == 1:
-        mult = row["amount"] / row["prior_avg_amount"]
-        findings.append(
-            f"Amount control: ${row['amount']:,.2f} is {mult:.1f}x the 30-day account "
-            f"average of ${row['prior_avg_amount']:,.2f}"
-        )
+        avg = row["prior_avg_amount"]
+        if pd.notna(avg) and avg > 0:
+            findings.append(
+                f"Amount control: ${row['amount']:,.2f} is {row['amount'] / avg:.1f}x the 30-day "
+                f"account average of ${avg:,.2f}"
+            )
+        else:
+            findings.append(
+                f"Amount control: ${row['amount']:,.2f} against a $0.00 30-day account average"
+            )
 
     drivers = _ml_drivers(row)
     ml_text = f"ML anomaly score {row['ml_anomaly_score']:.0f}/100"
@@ -277,42 +342,68 @@ def _scores(y_true: pd.Series, y_pred: pd.Series, name: str) -> dict:
     }
 
 
+def _unlabelled_scores(y_pred: pd.Series, name: str) -> dict:
+    return {"approach": name, "precision": None, "recall": None, "f1": None,
+            "flagged": int(y_pred.astype(int).sum()), "true_positives": None,
+            "false_positives": None}
+
+
 def evaluate(df: pd.DataFrame, cfg: TriageConfig = TriageConfig()) -> dict:
-    """Benchmark static rules vs Isolation Forest vs combined triage against ground truth."""
-    y = df["ground_truth_anomaly"].astype(int)
-    rules = _scores(y, df["rule_flag"], "Static SQL Rules")
-    ml = _scores(y, df["ml_flag"], "Isolation Forest")
-    combined = _scores(y, df["priority_flag"], "Combined Triage")
+    """Benchmark static rules vs Isolation Forest vs combined triage.
+
+    Precision/recall need ground truth; without labels (e.g. an uploaded file) the
+    same keys are returned with `None` values and queue/capacity metrics still computed.
+    """
+    has_labels = "ground_truth_anomaly" in df.columns
+    if has_labels:
+        y = df["ground_truth_anomaly"].astype(int)
+        rules = _scores(y, df["rule_flag"], "Static SQL Rules")
+        ml = _scores(y, df["ml_flag"], "Isolation Forest")
+        combined = _scores(y, df["priority_flag"], "Combined Triage")
+    else:
+        rules = _unlabelled_scores(df["rule_flag"], "Static SQL Rules")
+        ml = _unlabelled_scores(df["ml_flag"], "Isolation Forest")
+        combined = _unlabelled_scores(df["priority_flag"], "Combined Triage")
 
     static_queue = rules["flagged"]
     triage_queue = combined["flagged"]
     reduction = (static_queue - triage_queue) / static_queue * 100 if static_queue else 0.0
     hours_saved = (static_queue - triage_queue) * cfg.minutes_per_case / 60
-    fp_reduction = ((rules["false_positives"] - combined["false_positives"])
-                    / rules["false_positives"] * 100) if rules["false_positives"] else 0.0
+    if has_labels and rules["false_positives"]:
+        fp_reduction = ((rules["false_positives"] - combined["false_positives"])
+                        / rules["false_positives"] * 100)
+    else:
+        fp_reduction = None if not has_labels else 0.0
 
-    gt = df[y == 1]
-    by_type = {
-        t: {
-            "count": int(len(g)),
-            "static_rules": round(float(g["rule_flag"].mean()), 4),
-            "isolation_forest": round(float(g["ml_flag"].mean()), 4),
-            "combined_triage": round(float(g["priority_flag"].mean()), 4),
+    by_type: dict = {}
+    if has_labels:
+        gt = df[y == 1]
+        by_type = {
+            str(t): {
+                "count": int(len(g)),
+                "static_rules": round(float(g["rule_flag"].mean()), 4),
+                "isolation_forest": round(float(g["ml_flag"].mean()), 4),
+                "combined_triage": round(float(g["priority_flag"].mean()), 4),
+            }
+            for t, g in gt.groupby("anomaly_type")
         }
-        for t, g in gt.groupby("anomaly_type")
-    }
 
     tier_counts = df["risk_tier"].value_counts().reindex(RISK_TIERS, fill_value=0)
-    tier_precision = (df.groupby("risk_tier")["ground_truth_anomaly"].mean()
-                      .reindex(RISK_TIERS).fillna(0).round(4))
+    if has_labels:
+        rates = df.groupby("risk_tier")["ground_truth_anomaly"].mean().reindex(RISK_TIERS)
+        tier_rate = {t: (None if pd.isna(rates[t]) else round(float(rates[t]), 4))
+                     for t in RISK_TIERS}
+    else:
+        tier_rate = {t: None for t in RISK_TIERS}
 
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "has_labels": has_labels,
         "dataset": {
             "transactions": int(len(df)),
             "accounts": int(df["account_id"].nunique()),
-            "ground_truth_anomalies": int(y.sum()),
-            "anomaly_rate": round(float(y.mean()), 4),
+            "ground_truth_anomalies": int(y.sum()) if has_labels else None,
+            "anomaly_rate": round(float(y.mean()), 4) if has_labels else None,
             "start": str(pd.Timestamp(df["timestamp"].min()).date()),
             "end": str(pd.Timestamp(df["timestamp"].max()).date()),
         },
@@ -321,17 +412,16 @@ def evaluate(df: pd.DataFrame, cfg: TriageConfig = TriageConfig()) -> dict:
             "static_rules_queue": static_queue,
             "triage_priority_queue": triage_queue,
             "queue_reduction_pct": round(reduction, 2),
-            "false_positive_reduction_pct": round(fp_reduction, 2),
+            "false_positive_reduction_pct": None if fp_reduction is None else round(fp_reduction, 2),
             "minutes_per_case": cfg.minutes_per_case,
             "analyst_hours_saved": round(hours_saved, 2),
             "analyst_hours_saved_annualized": round(hours_saved * 12, 1),
-            "additional_true_anomalies_caught": combined["true_positives"] - rules["true_positives"],
+            "additional_true_anomalies_caught": (combined["true_positives"] - rules["true_positives"])
+                                                if has_labels else None,
         },
         "recall_by_anomaly_type": by_type,
-        "risk_tiers": {
-            t: {"count": int(tier_counts[t]), "anomaly_rate": float(tier_precision[t])}
-            for t in RISK_TIERS
-        },
+        "risk_tiers": {t: {"count": int(tier_counts[t]), "anomaly_rate": tier_rate[t]}
+                       for t in RISK_TIERS},
         "config": {**asdict(cfg), "features": FEATURES},
     }
 
@@ -342,8 +432,11 @@ def evaluate(df: pd.DataFrame, cfg: TriageConfig = TriageConfig()) -> dict:
 def score_transactions(ruled: pd.DataFrame, cfg: TriageConfig = TriageConfig()
                        ) -> tuple[pd.DataFrame, dict]:
     """Full ML stage: features -> Isolation Forest -> triage -> rationale -> metrics."""
+    if ruled is None or len(ruled) == 0:
+        raise ValueError("No transactions to score.")
     df = engineer_features(ruled)
-    _, ml_score, ml_flag = fit_isolation_forest(df, cfg)
+    _, ml_score, ml_flag, raw = fit_isolation_forest(df, cfg)
+    df["ml_raw_score"] = raw            # kept so what-if analysis can re-threshold without refitting
     df["ml_anomaly_score"] = ml_score.round(2)
     df["ml_flag"] = ml_flag
     df = compute_triage(df, cfg)
@@ -357,8 +450,38 @@ def save_outputs(scored: pd.DataFrame, metrics: dict,
     scored_path = Path(scored_path or SCORED_OUT)
     metrics_path = Path(metrics_path or METRICS_OUT)
     scored_path.parent.mkdir(parents=True, exist_ok=True)
-    scored.to_parquet(scored_path, index=False)
-    Path(metrics_path).write_text(json.dumps(metrics, indent=2))
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    # Atomic writes: a reader (e.g. the dashboard) never sees a half-written file.
+    tmp = scored_path.with_suffix(".parquet.tmp")
+    scored.to_parquet(tmp, index=False)
+    os.replace(tmp, scored_path)
+    tmp = metrics_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(_json_safe(metrics), indent=2, allow_nan=False))
+    os.replace(tmp, metrics_path)
+
+
+def _json_safe(obj):
+    """Recursively convert NaN/Inf and numpy scalars so metrics.json is strict JSON."""
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, np.generic):
+        obj = obj.item()
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return None
+    return obj
+
+
+def load_metrics(path: Path | None = None) -> dict:
+    """Read metrics.json, raising a clear error if it is missing or corrupt."""
+    path = Path(path or METRICS_OUT)
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found - run the pipeline first.")
+    try:
+        return json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path.name} is corrupt ({exc}); re-run the pipeline.") from exc
 
 
 def main(in_path: Path = DEFAULT_IN) -> tuple[pd.DataFrame, dict]:
@@ -367,8 +490,11 @@ def main(in_path: Path = DEFAULT_IN) -> tuple[pd.DataFrame, dict]:
     scored, metrics = score_transactions(pd.read_parquet(in_path))
     save_outputs(scored, metrics)
     for row in metrics["comparison"]:
-        print(f"{row['approach']:<18} P={row['precision']:.3f} R={row['recall']:.3f} "
-              f"F1={row['f1']:.3f} flagged={row['flagged']:,}")
+        if row["precision"] is None:
+            print(f"{row['approach']:<18} flagged={row['flagged']:,} (no ground-truth labels)")
+        else:
+            print(f"{row['approach']:<18} P={row['precision']:.3f} R={row['recall']:.3f} "
+                  f"F1={row['f1']:.3f} flagged={row['flagged']:,}")
     return scored, metrics
 
 

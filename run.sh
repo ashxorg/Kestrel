@@ -55,13 +55,17 @@ banner "[4/4] Benchmark summary (data/metrics.json)"
 import json
 from pathlib import Path
 
-m = json.loads(Path("data/metrics.json").read_text())
+path = Path("data/metrics.json")
+if not path.exists():
+    raise SystemExit("data/metrics.json was not produced - check the pipeline output above.")
+m = json.loads(path.read_text())
 rows = m["comparison"]
 hdr = f"{'Approach':<26}{'Precision':>10}{'Recall':>9}{'F1':>8}{'Flagged':>10}"
 print(hdr)
 print("-" * len(hdr))
+fmt = lambda v: "n/a" if v is None else f"{v:.3f}"
 for r in rows:
-    print(f"{r['approach']:<26}{r['precision']:>10.3f}{r['recall']:>9.3f}{r['f1']:>8.3f}{r['flagged']:>10,}")
+    print(f"{r['approach']:<26}{fmt(r['precision']):>10}{fmt(r['recall']):>9}{fmt(r['f1']):>8}{r['flagged']:>10,}")
 q = m["queue"]
 print()
 print(f"High-priority review queue : {q['static_rules_queue']:,} (rules) -> {q['triage_priority_queue']:,} (triage)")
