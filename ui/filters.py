@@ -1,4 +1,4 @@
-"""Sidebar filter model, kept pure (no Streamlit) so it can be unit-tested."""
+"""Sidebar filter model, kept pure (no Streamlit) so it can be unit-tested. Pack-aware."""
 
 from __future__ import annotations
 
@@ -6,12 +6,18 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-RULE_FILTERS = {
-    "Velocity Spike": "rule_velocity_spike",
-    "Amount Outlier": "rule_amount_outlier",
-    "Structuring": "rule_structuring",
-}
+from src.packs import RETAIL, Pack
+
 ML_ONLY = "ML-only (no rule fired)"
+_LEGACY = {"Velocity Spike": "rule_velocity_spike", "Amount Outlier": "rule_amount_outlier"}
+
+
+def rule_filters(pack: Pack = RETAIL) -> dict[str, str]:
+    """Sidebar label -> control column for a pack."""
+    return {c.label: c.column for c in pack.controls}
+
+
+RULE_FILTERS = rule_filters(RETAIL)
 
 
 @dataclass
@@ -28,7 +34,7 @@ class Filters:
         if self.tiers and set(self.tiers) != {"Critical", "High", "Medium", "Low"}:
             labels.append("Tiers: " + ", ".join(self.tiers))
         if self.rules:
-            labels.append("Rules: " + ", ".join(self.rules))
+            labels.append("Controls: " + ", ".join(self.rules))
         if self.min_score > 0:
             labels.append(f"Triage >= {self.min_score:g}")
         if self.foreign_only:
@@ -38,7 +44,7 @@ class Filters:
         return labels
 
 
-def apply_filters(df: pd.DataFrame, f: Filters) -> pd.DataFrame:
+def apply_filters(df: pd.DataFrame, f: Filters, pack: Pack = RETAIL) -> pd.DataFrame:
     """Return the filtered view, sorted by triage score (highest first)."""
     mask = pd.Series(True, index=df.index)
     if f.exceptions_only:
@@ -47,16 +53,24 @@ def apply_filters(df: pd.DataFrame, f: Filters) -> pd.DataFrame:
         mask &= df["risk_tier"].astype(str).isin(f.tiers)
     mask &= df["triage_score"].ge(f.min_score)
     if f.rules:
+        lookup = {**_LEGACY, **rule_filters(pack)}
         rule_mask = pd.Series(False, index=df.index)
         for label in f.rules:
             if label == ML_ONLY:
-                rule_mask |= df["rule_flag"].eq(0) & df["ml_flag"].eq(1)
-            elif label in RULE_FILTERS:
-                rule_mask |= df[RULE_FILTERS[label]].eq(1)
+                model = df["ml_flag"].eq(1)
+                if "gb_flag" in df.columns:
+                    model |= df["gb_flag"].eq(1)
+                rule_mask |= df["rule_flag"].eq(0) & model
+            elif lookup.get(label) in df.columns:
+                rule_mask |= df[lookup[label]].eq(1)
         mask &= rule_mask
-    if f.foreign_only:
+    if f.foreign_only and "is_foreign" in df.columns:
         mask &= df["is_foreign"].eq(1)
     q = f.account_query.strip()
     if q:
-        mask &= df["account_id"].astype(str).str.contains(q, case=False, regex=False)
+        hit = pd.Series(False, index=df.index)
+        for col in pack.account_columns:
+            if col in df.columns:
+                hit |= df[col].astype(str).str.contains(q, case=False, regex=False)
+        mask &= hit
     return df[mask].sort_values(["triage_score", "txn_id"], ascending=[False, True])

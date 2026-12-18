@@ -43,7 +43,7 @@ toolbarMode = "minimal"
 
 [server]
 headless = true
-maxUploadSize = 200
+maxUploadSize = 1024
 
 [browser]
 gatherUsageStats = false

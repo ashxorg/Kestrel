@@ -95,14 +95,13 @@ def css(p: Palette) -> str:
   --accent-soft: {p.accent_soft}; --good: {p.good}; --bad: {p.bad};
 }}
 html, body, [class*="css"] {{ font-family: {FONT}; font-feature-settings: "cv11", "ss01"; }}
-.block-container {{ padding-top: 1.1rem; padding-bottom: 3rem; max-width: 1560px; }}
-header[data-testid="stHeader"] {{ background: transparent; height: 2.6rem; }}
+.block-container {{ padding-top: 4.2rem; padding-bottom: 3rem; max-width: 1560px; }}
 footer, #MainMenu {{ visibility: hidden; }}
 h1, h2, h3, h4 {{ letter-spacing: -0.015em; }}
 
 /* ---------- sticky header ---------- */
 .st-key-app_header {{
-  position: sticky; top: 0.25rem; z-index: 990;
+  position: relative; z-index: 5;
   background: {p.glass}; backdrop-filter: saturate(160%) blur(14px);
   -webkit-backdrop-filter: saturate(160%) blur(14px);
   border: 1px solid var(--border); border-radius: 14px;
@@ -179,6 +178,67 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div > .panel-anchor)
 [data-testid="stSidebar"] .stMarkdown p {{ font-size: 0.86rem; }}
 code, pre {{ font-family: {MONO} !important; }}
 [data-testid="stExpander"] details {{ border-radius: 12px; }}
+
+/* ---------- ambient background ---------- */
+[data-testid="stAppViewContainer"] {{
+  background:
+    radial-gradient(1200px 520px at 8% -8%, {p.accent}{'1f' if p.mode == 'dark' else '14'}, transparent 60%),
+    radial-gradient(900px 480px at 100% 0%, {p.tiers['Medium']}{'1a' if p.mode == 'dark' else '10'}, transparent 60%),
+    var(--bg);
+}}
+[data-testid="stSidebar"] {{ border-right: 1px solid var(--border); }}
+
+/* ---------- top navigation ---------- */
+header[data-testid="stHeader"] {{ background: {p.glass}; backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); height: auto; }}
+[data-testid="stTopNavLink"], header a[href] {{ border-radius: 9px !important; font-weight: 600; }}
+
+/* ---------- page hero ---------- */
+.page-hero {{ margin: 1.0rem 0 0.4rem; }}
+.hero-kicker {{ font-size: 0.70rem; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--accent); margin-bottom: 0.2rem; }}
+.hero-title {{ font-size: 1.85rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1.12;
+  background: linear-gradient(92deg, var(--text) 30%, {p.accent} 75%, {p.tiers['Medium']});
+  -webkit-background-clip: text; background-clip: text; color: transparent; }}
+.hero-sub {{ color: var(--text-2); font-size: 0.92rem; margin-top: 0.3rem; max-width: 980px; line-height: 1.5; }}
+
+/* ---------- sidebar brand ---------- */
+.side-brand {{ display: flex; gap: 0.7rem; align-items: center; margin: 0.1rem 0 0.9rem; }}
+.side-title {{ font-weight: 800; color: var(--text); font-size: 1.0rem; letter-spacing: -0.01em; }}
+.side-sub {{ color: var(--text-3); font-size: 0.74rem; }}
+
+/* ---------- pill variants ---------- */
+.pill.bad {{ color: var(--bad); background: {p.bad}1a; border-color: {p.bad}55; }}
+.pill.bad .dot {{ background: var(--bad); }}
+.pill.warn {{ color: {p.tiers['High']}; background: {p.tiers['High']}1a; border-color: {p.tiers['High']}55; }}
+.pill.ai {{ color: {p.tiers['Medium']}; background: {p.tiers['Medium']}1a; border-color: {p.tiers['Medium']}55; }}
+
+/* ---------- side panels ---------- */
+.stat-rows {{ display: flex; flex-direction: column; gap: 0.1rem; margin: 0.2rem 0 0.5rem; }}
+.stat-row {{ display: flex; justify-content: space-between; align-items: center; gap: 0.6rem;
+  padding: 0.32rem 0; border-bottom: 1px dashed var(--border); font-size: 0.86rem; color: var(--text-2); }}
+.stat-row:last-child {{ border-bottom: none; }}
+.stat-row b {{ color: var(--text); font-variant-numeric: tabular-nums; }}
+.status {{ display: inline-flex; gap: 0.3rem; align-items: center; padding: 0.08rem 0.5rem; border-radius: 6px;
+  font-size: 0.72rem; font-weight: 750; border: 1px solid; }}
+.status-pass {{ color: var(--good); border-color: {p.good}55; background: {p.good}14; }}
+.status-warn {{ color: {p.tiers['High']}; border-color: {p.tiers['High']}55; background: {p.tiers['High']}14; }}
+.status-fail {{ color: var(--bad); border-color: {p.bad}55; background: {p.bad}14; }}
+.status-info {{ color: var(--text-2); border-color: var(--border); background: var(--surface-2); }}
+
+/* ---------- insight cards ---------- */
+.insights {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin: 0.4rem 0 0.9rem; }}
+@media (max-width: 1100px) {{ .insights {{ grid-template-columns: 1fr; }} }}
+.insight {{ background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 0.85rem 1rem;
+  box-shadow: {p.shadow}; border-top: 3px solid var(--accent); }}
+.insight-good {{ border-top-color: var(--good); }}
+.insight-warn {{ border-top-color: {p.tiers['High']}; }}
+.insight-bad {{ border-top-color: var(--bad); }}
+.insight-title {{ font-weight: 750; color: var(--text); font-size: 0.92rem; margin-bottom: 0.25rem; }}
+.insight-body {{ color: var(--text-2); font-size: 0.84rem; line-height: 1.5; }}
+
+/* ---------- chat ---------- */
+[data-testid="stChatMessage"] {{ background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }}
 </style>
 """
 

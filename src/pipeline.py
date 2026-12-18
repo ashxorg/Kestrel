@@ -127,7 +127,8 @@ def quality_report(txns: pd.DataFrame, out: Path | None = None, verbose: bool = 
         rel = "(SELECT *, COUNT(*) OVER (PARTITION BY txn_id) AS rid_dupes FROM raw)"
         report = quality.run_contract(con, rel, "retail_raw", checks, raise_on_error=False)
     if out is not None:
-        Path(out).write_text(json.dumps(report, indent=2), encoding="utf-8")
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_text(json.dumps(report, indent=2), encoding="utf-8")
     if verbose:
         s = report["summary"]
         print(f"      Data contract: {s['pass']} passed, {s['warn']} warnings, {s['fail']} failed")

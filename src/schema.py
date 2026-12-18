@@ -42,12 +42,17 @@ MIN_ROWS = 2
 
 # Synonyms used to auto-map arbitrary upload headers onto the canonical schema.
 COLUMN_SYNONYMS: dict[str, list[str]] = {
-    "txn_id": ["txn_id", "transaction_id", "trans_id", "txnid", "id", "reference", "ref"],
-    "account_id": ["account_id", "account", "acct", "acct_id", "customer_id", "client_id",
-                   "card_id", "account_number", "nameorig", "src_account"],
-    "timestamp": ["timestamp", "datetime", "date_time", "transaction_date", "txn_date",
-                  "trans_date_trans_time", "date", "time", "posted_at", "created_at"],
-    "amount": ["amount", "amt", "transaction_amount", "txn_amount", "value", "amount_usd"],
+    "txn_id": ["txn_id", "transaction_id", "trans_id", "txnid", "id", "reference", "ref", "trans_num",
+               "transaction_number", "transaction_ref"],
+    "account_id": ["account_id", "account", "acct", "acct_id", "customer_id", "client_id", "card_id",
+                   "account_number", "account_no", "acct_no", "customer_no", "customer_number", "customer",
+                   "client", "cc_num", "card_number", "user_id", "nameorig", "src_account", "sender",
+                   "payer", "originator"],
+    "timestamp": ["timestamp", "datetime", "date_time", "transaction_date", "txn_date", "transaction_time",
+                  "trans_date_trans_time", "posted_at", "posting_date", "booking_date", "created_at",
+                  "event_time", "date", "time"],
+    "amount": ["amount", "amt", "transaction_amount", "txn_amount", "trans_amount", "amount_usd",
+               "amount_gbp", "amount_eur", "value"],
     "merchant_category": ["merchant_category", "category", "mcc", "merchant_type",
                           "merchant", "type"],
     "country": ["country", "country_code", "merchant_country", "location_country"],

@@ -413,7 +413,30 @@ def metrics_facts(metrics: dict) -> dict:
         facts["full_model_pr_auc"] = ev["ablation"]["full_model"]["average_precision"]
     if ev.get("scope"):
         facts["evaluation_scope"] = ev["scope"]
+    facts["caveats"] = metric_caveats(metrics)
     return facts
+
+
+def metric_caveats(metrics: dict) -> list[str]:
+    """Pre-written caveats so a small model restates them instead of inventing its own."""
+    ev = metrics.get("evaluation", {})
+    out = []
+    abl = ev.get("ablation") or {}
+    full = (abl.get("full_model") or {}).get("average_precision")
+    beh = (abl.get("behaviour_only") or {}).get("average_precision")
+    if full is not None and beh is not None and full - beh > 0.2:
+        out.append(f"Near-perfect scores (PR-AUC {full:.3f}) come from balance fields that encode how the "
+                   f"simulator injects fraud; a behaviour-only model reaches PR-AUC {beh:.3f}, a more realistic "
+                   "expectation for production data.")
+    shift = ev.get("prior_shift")
+    if isinstance(shift, (int, float)) and shift > 1.5:
+        out.append(f"The fraud rate in the test window is {shift:.1f}x the training window, so thresholds "
+                   "need monitoring and recalibration.")
+    if not metrics.get("has_labels", True):
+        out.append("The dataset has no fraud labels, so precision and recall cannot be measured.")
+    if not out:
+        out.append("Results come from one historical period; monitor drift before relying on fixed thresholds.")
+    return out
 
 
 def fallback_briefing(metrics: dict) -> str:
@@ -432,6 +455,8 @@ def fallback_briefing(metrics: dict) -> str:
     tiers = f.get("risk_tiers", {})
     if tiers:
         parts.append("Tiers - " + ", ".join(f"{k}: {v:,}" for k, v in tiers.items() if v is not None) + ".")
+    if f.get("caveats"):
+        parts.append("Caveat: " + f["caveats"][0])
     return " ".join(parts)
 
 
@@ -443,7 +468,8 @@ def executive_briefing(metrics: dict, stream: bool = False):
             msgs = [{"role": "system", "content": "You are a Chief Risk Officer's analyst. " + _NARRATIVE_RULES},
                     {"role": "user", "content": (
                         "Write an executive briefing (under 130 words): headline result, what the controls and models "
-                        "catch, workload impact, and one caveat. Use bullet points.\n"
+                        "catch, workload impact, and one caveat taken from FACTS.caveats. Precision 1.0 means no "
+                        "false positives. Use bullet points.\n"
                         f"FACTS (JSON):\n{facts}")}]
             if stream:
                 return chat_stream(msgs, max_tokens=260), "llm"

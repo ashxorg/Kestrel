@@ -85,3 +85,39 @@ def reason_box(text: str) -> str:
 def tier_legend(p: Palette) -> str:
     return '<div class="legend-note">' + " &nbsp; ".join(
         f'<span style="color:{c}">{TIER_GLYPHS[t]}</span> {t}' for t, c in p.tiers.items()) + "</div>"
+
+
+def page_hero(title: str, subtitle: str, kicker: str = "") -> str:
+    """Per-page title block: kicker, gradient title and one-line purpose."""
+    k = f'<div class="hero-kicker">{escape(kicker)}</div>' if kicker else ""
+    return (f'<div class="page-hero">{k}<div class="hero-title">{escape(title)}</div>'
+            f'<div class="hero-sub">{escape(subtitle)}</div></div>')
+
+
+def sidebar_brand() -> str:
+    return ('<div class="side-brand"><div class="hdr-logo">CT</div><div><div class="side-title">Control Testing'
+            '</div><div class="side-sub">Audit · Fraud · Model risk</div></div></div>')
+
+
+def stat_rows(items: list[tuple[str, str]]) -> str:
+    """Two-column label/value list for side panels."""
+    return '<div class="stat-rows">' + "".join(
+        f'<div class="stat-row"><span>{escape(k)}</span><b>{escape(v)}</b></div>' for k, v in items) + "</div>"
+
+
+def tier_counts(counts: dict[str, int]) -> str:
+    return "".join(f"<div class='stat-row'>{tier_badge(t)}<b>{n:,}</b></div>" for t, n in counts.items() if n)
+
+
+STATUS_GLYPHS = {"pass": "✔", "warn": "▲", "fail": "✖", "info": "●"}
+
+
+def status_badge(status: str) -> str:
+    s = str(status).lower()
+    return f'<span class="status status-{escape(s)}">{STATUS_GLYPHS.get(s, "●")} {escape(s.upper())}</span>'
+
+
+def insight(title: str, body: str, tone: str = "accent") -> str:
+    """Compact finding card (tone: accent | good | warn | bad)."""
+    return (f'<div class="insight insight-{escape(tone)}"><div class="insight-title">{escape(title)}</div>'
+            f'<div class="insight-body">{escape(body)}</div></div>')

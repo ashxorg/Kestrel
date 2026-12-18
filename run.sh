@@ -3,22 +3,25 @@
 # Bank Transaction Anomaly & Control-Testing Engine - one-command runner
 #
 #   ./run.sh          generate data -> SQL rules + ML triage -> pytest -> summary
-#   ./run.sh --app    same as above, then launch the Streamlit dashboard
+#   ./run.sh --paysim also build the PaySim medallion run from dataset/ (~8 min)
+#   ./run.sh --app    same as above, then launch the Streamlit console
 # -----------------------------------------------------------------------------
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
 LAUNCH_APP=0
+PAYSIM=0
 for arg in "$@"; do
   case "$arg" in
     --app) LAUNCH_APP=1 ;;
+    --paysim) PAYSIM=1 ;;
     -h|--help)
-      sed -n '2,7p' "$0"
+      sed -n '2,8p' "$0"
       exit 0
       ;;
     *)
-      echo "Unknown argument: $arg (use --app or --help)" >&2
+      echo "Unknown argument: $arg (use --app, --paysim or --help)" >&2
       exit 1
       ;;
   esac
@@ -73,9 +76,14 @@ print(f"Queue reduction            : {q['queue_reduction_pct']:.1f}%")
 print(f"Est. analyst hours saved   : {q['analyst_hours_saved']:.1f} h per 30-day cycle @ {q['minutes_per_case']} min/case")
 PYEOF
 
+if [[ "$PAYSIM" -eq 1 ]]; then
+  banner "PaySim medallion run: bronze -> data contract -> silver -> models -> gold -> evaluation"
+  "$PY" -u -m src.paysim
+fi
+
 if [[ "$LAUNCH_APP" -eq 1 ]]; then
-  banner "Launching Streamlit dashboard (Ctrl+C to stop)"
+  banner "Launching Streamlit console (Ctrl+C to stop)"
   exec "$PY" -m streamlit run app.py
 else
-  printf '\nDone. Launch the dashboard with:  streamlit run app.py   (or ./run.sh --app)\n'
+  printf '\nDone. Launch the console with:  streamlit run app.py   (or ./run.sh --app)\n'
 fi

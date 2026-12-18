@@ -66,30 +66,43 @@ def active_mode() -> str:
     return mode if mode in ("dark", "light") else "dark"
 
 
-def theme_bridge(target: str | None = None) -> None:
+def theme_bridge(target: str | None = None, page_slugs: list[str] | None = None) -> None:
     """Invisible same-origin component that defaults first visits to dark and applies toggles.
 
     target=None  -> only set "Dark" if the viewer has never chosen a theme.
     target="light"/"dark" -> store that choice and reload to apply it natively.
+
+    Streamlit keys the stored theme by the URL path the app was first loaded on, so with
+    multiple pages the choice is written for the app root and every page path.
     """
-    # `want` comes from a closed set ("Light" / "Dark" / ""), never from user input, so the
+    # `want` and the slugs come from closed, server-side sets (never user input), so the
     # static script is safe to run with same-origin access.
     want = json.dumps({"light": "Light", "dark": "Dark"}.get(target or "", ""))
+    slugs = json.dumps([s for s in (page_slugs or []) if s.replace("_", "").replace("-", "").isalnum()])
     st.iframe(
         f"""<script>
         (function() {{
           try {{
             const w = window.parent;
-            const key = 'stActiveTheme-' + w.location.pathname + '-v{THEME_CACHE_VERSION}';
+            const slugs = {slugs};
+            let path = w.location.pathname.replace(/[/]+$/, "");
+            for (const s of slugs) {{ if (path.endsWith('/' + s)) {{ path = path.slice(0, -s.length - 1); break; }} }}
+            const root = (path || '') + '/';
+            const paths = [root, ...slugs.map(s => root + s)];
+            const keyFor = p => 'stActiveTheme-' + p + '-v{THEME_CACHE_VERSION}';
+            const here = keyFor(w.location.pathname);
             const want = {want};
-            const current = w.localStorage.getItem(key);
             if (want) {{
-              if (current !== JSON.stringify(want)) {{
-                w.localStorage.setItem(key, JSON.stringify(want));
-                w.location.reload();
+              const value = JSON.stringify(want);
+              let changed = false;
+              for (const p of paths.concat([w.location.pathname])) {{
+                if (w.localStorage.getItem(keyFor(p)) !== value) {{ w.localStorage.setItem(keyFor(p), value); changed = true; }}
               }}
-            }} else if (current === null) {{
-              w.localStorage.setItem(key, JSON.stringify('Dark'));
+              if (changed) w.location.reload();
+            }} else if (w.localStorage.getItem(here) === null) {{
+              const prior = paths.map(p => w.localStorage.getItem(keyFor(p))).find(v => v !== null);
+              const value = prior || JSON.stringify('Dark');
+              for (const p of paths.concat([w.location.pathname])) w.localStorage.setItem(keyFor(p), value);
               w.location.reload();
             }}
           }} catch (e) {{ /* sandboxed or storage blocked: keep the current theme */ }}

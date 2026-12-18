@@ -2,16 +2,19 @@
 """
 One-file launcher for the Bank Transaction Anomaly & Control-Testing Engine.
 
-    python run_app.py              # set up (first run only), build data if missing, open dashboard
-    python run_app.py --refresh    # regenerate data and re-score before launching
+    python run_app.py              # set up (first run only), build data if missing, open the console
+    python run_app.py --refresh    # regenerate the demo data and re-score before launching
     python run_app.py --test       # also run the pytest suite before launching
+    python run_app.py --skip-paysim  # do not build the PaySim run even if the CSV is present
     python run_app.py --port 8502 --no-browser
 
 Works on Windows, macOS and Linux using only the standard library to bootstrap:
   1. creates a local virtual environment in .venv (first run only)
   2. installs requirements.txt into it (again only when the file changes)
-  3. runs the pipeline (synthetic data -> SQL rules -> ML triage) if outputs are missing
-  4. launches the Streamlit dashboard and opens it in your browser
+  3. runs the demo pipeline (synthetic data -> SQL rules -> ML triage) if outputs are missing
+  4. builds the PaySim medallion run (~8 min on a laptop, once) when the Kaggle CSV is in dataset/
+  5. reports whether a local Ollama model is available for the AI copilot (optional, free)
+  6. launches the Streamlit console and opens it in your browser
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ REQUIREMENTS = ROOT / "requirements.txt"
 REQ_MARKER = VENV_DIR / ".requirements.sha256"
 DATA_DIR = ROOT / "data"
 REQUIRED_OUTPUTS = [DATA_DIR / "scored_transactions.parquet", DATA_DIR / "metrics.json"]
+PAYSIM_SOURCE = ROOT / "dataset" / "Synthetic_Financial_Datasets_For_Fraud_Detection.csv"
+PAYSIM_METRICS = DATA_DIR / "paysim" / "metrics.json"
 IN_VENV_FLAG = "CONTROL_ENGINE_LAUNCHER_IN_VENV"
 
 
@@ -86,11 +91,27 @@ def ensure_requirements() -> None:
     REQ_MARKER.write_text(digest)
 
 
+def report_local_ai() -> None:
+    """Say whether the free local copilot is available; the console works either way."""
+    try:
+        from src import llm
+        status = llm.status()
+    except Exception:  # the console degrades gracefully, so never block the launch
+        return
+    if status.available:
+        print(f"    Local AI copilot: {status.model} via Ollama at {status.host}")
+    else:
+        print("    Local AI copilot offline - deterministic fallbacks will be used. "
+              "To enable it: install Ollama, then `ollama pull qwen2.5:3b`.")
+
+
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(description="Set up and launch the audit dashboard.")
     parser.add_argument("--refresh", action="store_true",
                         help="Regenerate synthetic data and re-run the pipeline before launching.")
     parser.add_argument("--test", action="store_true", help="Run the pytest suite before launching.")
+    parser.add_argument("--skip-paysim", action="store_true",
+                        help="Do not build the PaySim run even when its CSV is in dataset/.")
     parser.add_argument("--port", type=int, default=8501, help="Dashboard port (default 8501).")
     parser.add_argument("--no-browser", action="store_true", help="Do not open a browser tab.")
     args = parser.parse_args(argv)
@@ -102,6 +123,14 @@ def main(argv: list[str]) -> None:
         run([sys.executable, "-m", "src.pipeline"])
     else:
         step("Using existing results in data/ (pass --refresh to rebuild)")
+
+    if PAYSIM_SOURCE.exists() and not PAYSIM_METRICS.exists() and not args.skip_paysim:
+        step("Building the PaySim run (6.36M rows, out-of-core; ~8 minutes once, cached afterwards)")
+        run([sys.executable, "-u", "-m", "src.paysim"])
+    elif not PAYSIM_SOURCE.exists() and not PAYSIM_METRICS.exists():
+        print("    PaySim CSV not found in dataset/ - the console will serve the demo dataset only.")
+
+    report_local_ai()
 
     if args.test:
         step("Running test suite")
