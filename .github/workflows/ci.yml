@@ -41,15 +41,3 @@ jobs:
       # sample in temp directories, so no dataset download is needed.
       - run: pytest -q
 
-  docker:
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker build -t control-testing-engine:ci .
-      - name: Smoke-test the API image
-        run: |
-          docker run -d --name api -p 8000:8000 control-testing-engine:ci \
-            uvicorn src.api:app --host 0.0.0.0 --port 8000
-          for i in $(seq 1 30); do curl -fs localhost:8000/health && exit 0; sleep 2; done
-          docker logs api; exit 1

@@ -1,7 +1,7 @@
 # Common tasks. Windows users without make can run the commands directly or use run_app.py.
 PY ?= python
 
-.PHONY: help install dev demo paysim app api test lint fmt docker-up docker-model docker-paysim clean
+.PHONY: help install dev demo paysim app api test lint fmt clean
 
 help:            ## list targets
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | sed "s/:.*## / - /"
@@ -33,15 +33,6 @@ lint:            ## ruff
 
 fmt:             ## apply ruff auto-fixes
 	$(PY) -m ruff check . --fix
-
-docker-up:       ## console + API + Ollama in containers
-	docker compose up -d --build
-
-docker-model:    ## pull the local model into the Ollama container (once)
-	docker compose run --rm ollama-pull
-
-docker-paysim:   ## build the PaySim run inside the container
-	docker compose run --rm paysim
 
 clean:           ## caches only (never touches data/ or dataset/)
 	rm -rf .pytest_cache .ruff_cache
