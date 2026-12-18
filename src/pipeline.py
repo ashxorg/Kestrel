@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -113,6 +114,26 @@ def print_summary(metrics: dict, scored: pd.DataFrame, elapsed: float,
     print(_rule("="))
 
 
+def quality_report(txns: pd.DataFrame, out: Path | None = None, verbose: bool = False) -> dict:
+    """Run the retail data contract (one DuckDB scan) and optionally write quality.json."""
+    import duckdb
+
+    from src import quality
+
+    checks = [c for c in quality.RETAIL_RAW
+              if c.name != "label_binary" or "ground_truth_anomaly" in txns.columns]
+    with duckdb.connect(database=":memory:") as con:
+        con.register("raw", txns)
+        rel = "(SELECT *, COUNT(*) OVER (PARTITION BY txn_id) AS rid_dupes FROM raw)"
+        report = quality.run_contract(con, rel, "retail_raw", checks, raise_on_error=False)
+    if out is not None:
+        Path(out).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if verbose:
+        s = report["summary"]
+        print(f"      Data contract: {s['pass']} passed, {s['warn']} warnings, {s['fail']} failed")
+    return report
+
+
 def run(skip_generate: bool = False, verbose: bool = True,
         data_dir: Path | str | None = None) -> tuple[pd.DataFrame, dict]:
     """Execute generate -> rules -> model and write all artefacts to `data_dir`."""
@@ -135,6 +156,7 @@ def run(skip_generate: bool = False, verbose: bool = True,
         if verbose:
             print(f"[1/3] Generated {len(txns):,} synthetic transactions -> {arts.transactions.name}")
 
+    quality_report(txns, arts.metrics.with_name("quality.json"), verbose=verbose)
     ruled = rules.apply_rules(txns)
     _write_parquet_atomic(ruled, arts.ruled)
     if verbose:

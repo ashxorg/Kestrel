@@ -24,3 +24,6 @@ data/*
 .idea/
 .DS_Store
 Thumbs.db
+
+# Raw source datasets (large; download separately - see README)
+dataset/
