@@ -1,5 +1,5 @@
 """
-Executive Audit Dashboard - Bank Transaction Anomaly & Control-Testing Engine.
+Executive Audit Console - Bank Transaction Anomaly & Control-Testing Engine.
 
     streamlit run app.py
 
@@ -10,341 +10,483 @@ Reads the artefacts produced by `./run.sh` (or `python -m src.pipeline`):
 
 from __future__ import annotations
 
-import json
+import logging
 from pathlib import Path
 
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
 
+from src import model
+from ui import charts, state, theme
+from ui import components as C
+from ui.filters import ML_ONLY, RULE_FILTERS, Filters, apply_filters
+
+st.set_page_config(
+    page_title="Control-Testing Console",
+    page_icon=":material/account_balance:",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+log = logging.getLogger("control_console")
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SCORED_PATH = DATA_DIR / "scored_transactions.parquet"
 METRICS_PATH = DATA_DIR / "metrics.json"
+REQUIRED_COLUMNS = {"txn_id", "account_id", "timestamp", "amount", "risk_tier", "triage_score",
+                    "ml_anomaly_score", "ml_flag", "rule_flag", "is_exception", "audit_reason",
+                    "priority_flag", "rules_triggered", *RULE_FILTERS.values()}
+PERSIST_KEYS = ["selected_txns", "deep_account", "deep_txn", "pulse_freq"]
 
-TIER_ORDER = ["Critical", "High", "Medium", "Low"]
-# Risk tiers are an ordered *status* scale, so they use the reserved status palette
-# (always shown together with the tier name - never colour alone).
-TIER_COLORS = {"Critical": "#dc3c3d", "High": "#f18a59", "Medium": "#fbb315", "Low": "#9c9c9c"}
 
-# Categorical slots (validated order) for identity series.
-SERIES = ["#257de0", "#f47230", "#00b894"]
-INK, INK_2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
-FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif'
-
-RULE_FILTERS = {
-    "Velocity Spike": "rule_velocity_spike",
-    "Amount Outlier": "rule_amount_outlier",
-    "Structuring": "rule_structuring",
-}
-ML_ONLY = "ML-only escalation (no rule)"
-
-QUEUE_COLUMNS = [
-    "txn_id", "risk_tier", "triage_score", "account_id", "amount", "rules_triggered",
-    "audit_reason", "ml_anomaly_score", "timestamp", "merchant_category", "channel", "country",
-]
-
-st.set_page_config(
-    page_title="Control-Testing Engine | Audit Dashboard",
-    page_icon=":material/policy:",
-    layout="wide",
-)
+class DataUnavailable(Exception):
+    """Pipeline outputs are missing, stale or unreadable."""
 
 
 # --------------------------------------------------------------------------- #
-# Data loading
+# Bootstrap: session restore, theme, styles
+# --------------------------------------------------------------------------- #
+state.restore_session(PERSIST_KEYS)
+MODE = state.active_mode()
+P = theme.palette(MODE)
+st.markdown(theme.css(P), unsafe_allow_html=True)
+st.markdown("<style>.st-key-theme_bridge{display:none}</style>", unsafe_allow_html=True)
+with st.container(key="theme_bridge"):
+    state.theme_bridge(st.session_state.pop("theme_target", None))
+
+
+def guarded(name: str):
+    """Decorator: render a section, converting any exception into a friendly message."""
+    def wrap(fn):
+        def inner(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except Exception:  # never leak a traceback to the viewer
+                log.exception("Section %s failed", name)
+                st.error(f"The **{name}** panel could not be rendered with the current data or filters. "
+                         "Adjust the filters or re-run the pipeline.", icon=":material/error:")
+        return inner
+    return wrap
+
+
+# --------------------------------------------------------------------------- #
+# Data
 # --------------------------------------------------------------------------- #
 @st.cache_data(show_spinner="Loading scored transactions...")
-def load_data(scored_mtime: float, metrics_mtime: float) -> tuple[pd.DataFrame, dict]:
-    """Cache keyed on file modification times so a pipeline re-run refreshes the app."""
-    df = pd.read_parquet(SCORED_PATH)
-    df["risk_tier"] = pd.Categorical(df["risk_tier"], categories=TIER_ORDER, ordered=True)
-    metrics = json.loads(METRICS_PATH.read_text())
+def load_demo(scored_mtime: float, metrics_mtime: float) -> tuple[pd.DataFrame, dict]:
+    """Cache keyed on file modification times so a pipeline re-run refreshes the console."""
+    try:
+        df = pd.read_parquet(SCORED_PATH)
+        metrics = model.load_metrics(METRICS_PATH)
+    except Exception as exc:
+        raise DataUnavailable(str(exc)) from exc
+    missing = REQUIRED_COLUMNS - set(df.columns)
+    if missing or "comparison" not in metrics or "queue" not in metrics:
+        raise DataUnavailable(f"outputs are from an older version (missing {sorted(missing)[:4]})")
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df["risk_tier"] = df["risk_tier"].astype(str)
     return df, metrics
 
 
-def style_fig(fig: go.Figure, height: int = 420) -> go.Figure:
-    """Recessive chrome: hairline grid, quiet axes, system sans, transparent surface."""
-    fig.update_layout(
-        height=height,
-        font=dict(family=FONT, color=INK, size=13),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        margin=dict(l=10, r=10, t=40, b=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0,
-                    font=dict(color=INK_2), title_text=""),
-        hoverlabel=dict(font=dict(family=FONT)),
-    )
-    fig.update_xaxes(gridcolor=GRID, linecolor=AXIS, zeroline=False,
-                     tickfont=dict(color=INK_2), title_font=dict(color=INK_2))
-    fig.update_yaxes(gridcolor=GRID, linecolor=AXIS, zeroline=False,
-                     tickfont=dict(color=INK_2), title_font=dict(color=INK_2))
-    return fig
+def active_dataset() -> dict:
+    if not SCORED_PATH.exists() or not METRICS_PATH.exists():
+        raise DataUnavailable("no pipeline outputs found")
+    df, metrics = load_demo(SCORED_PATH.stat().st_mtime, METRICS_PATH.stat().st_mtime)
+    return {"df": df, "metrics": metrics, "label": "Synthetic demo ledger", "source": "demo"}
 
 
-# --------------------------------------------------------------------------- #
-# Missing-data fallback
-# --------------------------------------------------------------------------- #
-st.title("Bank Transaction Anomaly & Control-Testing Engine")
-st.caption("Automated control testing: DuckDB SQL controls + Isolation Forest risk triage "
-           "on a synthetic 30-day ledger with known ground truth.")
+def render_header(subtitle: str, pills: list[tuple[str, str]]) -> None:
+    with st.container(key="app_header"):
+        st.markdown(C.header("Transaction Control-Testing Console", subtitle, pills),
+                    unsafe_allow_html=True)
 
-if not SCORED_PATH.exists() or not METRICS_PATH.exists():
-    st.warning("No scored data found. Generate it first by running the pipeline from the "
-               "project root:", icon=":material/warning:")
-    st.code("./run.sh            # full pipeline + tests\n"
-            "# or\n"
-            "python -m src.pipeline", language="bash")
-    st.stop()
 
-REQUIRED_SCORED_COLUMNS = {"txn_id", "account_id", "amount", "risk_tier", "triage_score",
-                           "ml_anomaly_score", "is_exception", "audit_reason", "rule_flag"}
 try:
-    df, metrics = load_data(SCORED_PATH.stat().st_mtime, METRICS_PATH.stat().st_mtime)
-    stale = REQUIRED_SCORED_COLUMNS - set(df.columns)
-    if stale or "comparison" not in metrics or "queue" not in metrics:
-        raise ValueError(f"outputs are from an older version (missing: {sorted(stale)[:5]})")
-except Exception as exc:  # never leak a traceback to the dashboard
-    st.error(f"Could not load pipeline outputs: {exc}. Re-run `./run.sh` to rebuild them.",
-             icon=":material/error:")
+    DATA = active_dataset()
+except DataUnavailable as exc:
+    render_header("Automated control testing · DuckDB SQL controls + Isolation Forest triage",
+                  [("No data", "")])
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.markdown(C.empty_state("No scored transactions are available yet."), unsafe_allow_html=True)
+    st.info(f"Pipeline outputs could not be loaded ({exc}). Build them from the project root:",
+            icon=":material/info:")
+    st.code("python run_app.py        # one command: setup + pipeline + dashboard\n"
+            "./run.sh                 # pipeline + tests + summary\n"
+            "python -m src.pipeline   # pipeline only", language="bash")
     st.stop()
-comparison = {row["approach"]: row for row in metrics["comparison"]}
-queue = metrics["queue"]
+
+DF: pd.DataFrame = DATA["df"]
+METRICS: dict = DATA["metrics"]
+HAS_LABELS = bool(METRICS.get("has_labels", "ground_truth_anomaly" in DF.columns))
+COMP = {r["approach"]: r for r in METRICS["comparison"]}
+QUEUE = METRICS["queue"]
+
 
 # --------------------------------------------------------------------------- #
-# Sidebar filters
+# Sidebar
 # --------------------------------------------------------------------------- #
 with st.sidebar:
-    st.header("Filters")
-    tiers = st.multiselect("Risk tier", TIER_ORDER, default=["Critical", "High", "Medium"])
-    rules_sel = st.multiselect(
-        "Control rule triggered",
-        list(RULE_FILTERS) + [ML_ONLY],
-        help="Leave empty to include every exception. Multiple selections match ANY.",
-    )
-    min_score = st.slider("Minimum triage score", 0, 100, 0, step=5)
-    foreign_only = st.toggle("Foreign transactions only", value=False)
-    account_q = st.text_input("Account ID search", placeholder="e.g. ACC00563").strip()
+    st.markdown("#### :material/tune: Controls")
+    dark = st.toggle("Dark mode", value=(MODE == "dark"), help="Switch the console theme.")
+    if dark != (MODE == "dark"):
+        st.session_state["theme_target"] = "dark" if dark else "light"
+        state.persist_session(PERSIST_KEYS)
+        st.rerun()
+
+    st.markdown("##### Filters")
+    tiers = st.multiselect("Risk tier", theme.TIER_ORDER, default=["Critical", "High", "Medium"],
+                           key="f_tiers")
+    rules_sel = st.multiselect("Control rule triggered", [*RULE_FILTERS, ML_ONLY], key="f_rules",
+                               help="Empty = all exceptions. Multiple selections match ANY.")
+    min_score = st.slider("Minimum triage score", 0, 100, 0, step=5, key="f_min")
+    foreign_only = st.toggle("Foreign transactions only", key="f_foreign")
+    account_q = st.text_input("Account ID search", placeholder="e.g. ACC00563", key="f_acct")
+
+    def _reset_filters() -> None:
+        for k in ("f_tiers", "f_rules", "f_min", "f_foreign", "f_acct"):
+            st.session_state.pop(k, None)
+        st.session_state.pop("selected_txns", None)
+
+    st.button("Reset filters", icon=":material/restart_alt:", on_click=_reset_filters,
+              width="stretch")
     st.divider()
-    st.caption(f"Population: {metrics['dataset']['start']} to {metrics['dataset']['end']}  \n"
-               f"Pipeline run: {metrics['generated_at']}")
+    ds = METRICS["dataset"]
+    st.caption(f"**{DATA['label']}**  \n{ds['transactions']:,} transactions · {ds['accounts']:,} accounts  \n"
+               f"{ds['start']} → {ds['end']}  \nScored {METRICS.get('generated_at', 'n/a')}")
 
-mask = df["is_exception"].eq(1) & df["risk_tier"].isin(tiers) & df["triage_score"].ge(min_score)
-if rules_sel:
-    rule_mask = pd.Series(False, index=df.index)
-    for label in rules_sel:
-        if label == ML_ONLY:
-            rule_mask |= df["rule_flag"].eq(0)
-        else:
-            rule_mask |= df[RULE_FILTERS[label]].eq(1)
-    mask &= rule_mask
-if foreign_only:
-    mask &= df["is_foreign"].eq(1)
-if account_q:
-    mask &= df["account_id"].str.contains(account_q, case=False, regex=False)
+FILTERS = Filters(tiers=tiers, rules=rules_sel, min_score=float(min_score),
+                  foreign_only=foreign_only, account_query=account_q)
+VIEW = apply_filters(DF, FILTERS)
 
-view = df[mask].sort_values("triage_score", ascending=False)
 
 # --------------------------------------------------------------------------- #
-# KPI strip
+# Header + KPI bento
 # --------------------------------------------------------------------------- #
-rules_m, combined_m = comparison["Static SQL Rules"], comparison["Combined Triage"]
-k1, k2, k3, k4, k5 = st.columns(5)
-k1.metric("Total transactions", f"{len(df):,}", border=True,
-          help=f"{metrics['dataset']['accounts']:,} accounts tested over 30 days")
-k2.metric("Flagged exceptions", f"{len(view):,}", border=True,
-          help="Exceptions matching the current filters (rule hit, ML flag or Medium+ tier)")
-k3.metric("Critical / High queue", f"{int(view['risk_tier'].isin(['Critical', 'High']).sum()):,}",
-          delta=f"-{queue['queue_reduction_pct']:.1f}% vs rules queue", delta_color="inverse",
-          border=True,
-          help=f"Full population: {queue['triage_priority_queue']:,} priority cases vs "
-               f"{queue['static_rules_queue']:,} static rule alerts")
-k4.metric("Precision / Recall", f"{combined_m['precision']:.0%} / {combined_m['recall']:.0%}",
-          delta=f"+{(combined_m['precision'] - rules_m['precision']) * 100:.1f} pts precision",
-          border=True, help="Combined triage (Critical+High) vs synthetic ground truth")
-k5.metric("Est. analyst hours saved", f"{queue['analyst_hours_saved']:.1f} h",
-          delta=f"~{queue['analyst_hours_saved_annualized']:.0f} h / year", border=True,
-          help=f"Queue reduction x {queue['minutes_per_case']} min per manual review")
+render_header(
+    "Automated control testing · DuckDB SQL controls + Isolation Forest risk triage",
+    [("Pipeline healthy", "live"), (DATA["label"], "accent"),
+     (f"{ds['start']} → {ds['end']}", ""), ("Labels: yes" if HAS_LABELS else "Labels: none", "")],
+)
 
-tab_overview, tab_queue = st.tabs([":material/monitoring: Executive Overview",
-                                   ":material/fact_check: Audit Exception Queue"])
 
-# --------------------------------------------------------------------------- #
-# Tab 1 - Executive overview
-# --------------------------------------------------------------------------- #
-with tab_overview:
-    if view.empty:
-        st.info("No exceptions match the current filters.")
+def kpis() -> list[C.Kpi]:
+    rules_m, tri_m = COMP["Static SQL Rules"], COMP["Combined Triage"]
+    priority_now = int(VIEW["risk_tier"].isin(["Critical", "High"]).sum())
+    cards = [
+        C.Kpi("Total transactions", f"{len(DF):,}", f"{ds['accounts']:,} accounts tested",
+              accent=P.accent),
+        C.Kpi("Flagged exceptions", f"{len(VIEW):,}",
+              f"{len(VIEW) / max(len(DF), 1):.1%} of population · filtered", accent=P.tiers["Medium"]),
+        C.Kpi("Critical / High queue", f"{priority_now:,}",
+              f"of {QUEUE['triage_priority_queue']:,} total priority cases",
+              delta=f"{QUEUE['static_rules_queue'] - QUEUE['triage_priority_queue']:,} fewer vs rules",
+              direction="up" if QUEUE["queue_reduction_pct"] > 0 else "down", accent=P.tiers["Critical"]),
+    ]
+    if HAS_LABELS:
+        dp = (tri_m["precision"] - rules_m["precision"]) * 100
+        cards.append(C.Kpi("Precision · Recall · F1",
+                           f"{tri_m['precision']:.2f} · {tri_m['recall']:.2f} · {tri_m['f1']:.2f}",
+                           "combined triage vs ground truth", delta=f"{dp:+.1f} pts precision",
+                           direction="up" if dp >= 0 else "down", accent=P.series[2]))
     else:
-        left, right = st.columns([3, 2])
+        cards.append(C.Kpi("Precision · Recall · F1", "n/a", "no ground-truth labels in dataset",
+                           accent=P.neutral))
+    cards += [
+        C.Kpi("Queue reduction", f"{QUEUE['queue_reduction_pct']:.1f}", "vs static rule alerts",
+              unit="%", delta=f"{QUEUE['static_rules_queue']:,} → {QUEUE['triage_priority_queue']:,}",
+              direction="up" if QUEUE["queue_reduction_pct"] > 0 else "down", accent=P.tiers["Low"]),
+        C.Kpi("Analyst hours saved", f"{QUEUE['analyst_hours_saved']:.1f}",
+              f"per cycle @ {QUEUE['minutes_per_case']} min/case", unit="h",
+              delta=f"~{QUEUE['analyst_hours_saved_annualized']:,.0f} h / yr",
+              direction="up" if QUEUE["analyst_hours_saved"] > 0 else "down", accent=P.tiers["High"]),
+    ]
+    return cards
 
-        with left:
-            st.subheader("Transaction amount vs ML anomaly score")
-            plot_df = view
-            if len(plot_df) > 8_000:  # keep the browser responsive when Low is selected
-                plot_df = pd.concat([
-                    view[view["risk_tier"] != "Low"],
-                    view[view["risk_tier"] == "Low"].sample(
-                        min(4_000, int((view["risk_tier"] == "Low").sum())), random_state=42),
-                ])
-            fig = px.scatter(
-                plot_df, x="amount", y="ml_anomaly_score", color="risk_tier",
-                color_discrete_map=TIER_COLORS, category_orders={"risk_tier": TIER_ORDER},
-                log_x=True, render_mode="webgl",
-                custom_data=["txn_id", "account_id", "triage_score", "rules_triggered"],
-                labels={"amount": "Amount (USD, log scale)", "ml_anomaly_score": "ML anomaly score"},
-            )
-            fig.update_traces(
-                marker=dict(size=8, opacity=0.8, line=dict(width=1, color="#ffffff")),
-                hovertemplate=("<b>%{customdata[0]}</b> | %{customdata[1]}<br>"
-                               "Amount: $%{x:,.2f}<br>ML score: %{y:.0f}<br>"
-                               "Triage: %{customdata[2]:.0f}<br>"
-                               "Rules: %{customdata[3]}<extra></extra>"),
-            )
-            fig.update_xaxes(tickprefix="$")
-            st.plotly_chart(style_fig(fig, 440), config={"displaylogo": False})
-            if len(plot_df) < len(view):
-                st.caption(f"Showing all Critical/High/Medium points and a 4,000-point sample "
-                           f"of Low ({len(view):,} filtered exceptions).")
 
-        with right:
-            st.subheader("Exceptions by control rule")
-            gt = view["ground_truth_anomaly"].eq(1)
-            rows = []
-            for label, col in RULE_FILTERS.items():
-                hit = view[col].eq(1)
-                rows.append((label, int((hit & gt).sum()), int((hit & ~gt).sum())))
-            ml_only = view["rule_flag"].eq(0)
-            rows.append(("ML-only", int((ml_only & gt).sum()), int((ml_only & ~gt).sum())))
-            bar_df = pd.DataFrame(rows, columns=["control", "Confirmed anomaly", "False positive"])
-            bar_df["total"] = bar_df["Confirmed anomaly"] + bar_df["False positive"]
-            bar_df = bar_df.sort_values("total")
+st.markdown(C.kpi_bento(kpis()), unsafe_allow_html=True)
+if FILTERS.active_labels():
+    st.markdown(C.chips(FILTERS.active_labels(), cls=""), unsafe_allow_html=True)
 
-            fig = go.Figure()
-            for name, color in [("Confirmed anomaly", SERIES[0]), ("False positive", SERIES[1])]:
-                fig.add_bar(
-                    y=bar_df["control"], x=bar_df[name], name=name, orientation="h",
-                    marker=dict(color=color, line=dict(color="#ffffff", width=2)),
-                    hovertemplate="%{y}<br>" + name + ": %{x:,}<extra></extra>",
-                )
-            fig.add_scatter(  # direct total labels at bar ends
-                y=bar_df["control"], x=bar_df["total"], mode="text",
-                text=[f"  {t:,}" for t in bar_df["total"]], textposition="middle right",
-                textfont=dict(color=INK_2), showlegend=False, hoverinfo="skip",
-            )
-            fig.update_layout(barmode="stack", bargap=0.35, legend_traceorder="normal")
-            fig.update_xaxes(title_text="Exceptions (filtered)",
-                             range=[0, bar_df["total"].max() * 1.2 if bar_df["total"].max() else 1])
-            st.plotly_chart(style_fig(fig, 440), config={"displaylogo": False})
-            st.caption("Confirmed vs false positive uses the synthetic ground-truth label "
-                       "(available only because the data is simulated).")
 
-    st.subheader("Benchmark: Static rules vs ML vs Combined triage")
-    st.caption("Full population, scored against injected ground truth. "
-               "Combined triage = Critical + High priority queue.")
-    b_left, b_right = st.columns([3, 2])
-    with b_left:
-        comp_df = pd.DataFrame(metrics["comparison"]).rename(columns={
+# --------------------------------------------------------------------------- #
+# Tabs
+# --------------------------------------------------------------------------- #
+tab_overview, tab_queue, tab_deep = st.tabs([
+    ":material/monitoring: Executive Overview",
+    ":material/fact_check: Exception Queue",
+    ":material/person_search: Account Deep-Dive",
+])
+
+
+def _selected_ids() -> set[str]:
+    return set(st.session_state.get("selected_txns") or [])
+
+
+@guarded("Executive Overview")
+def render_overview() -> None:
+    if VIEW.empty:
+        st.markdown(C.empty_state("No exceptions match the current filters. "
+                                  "Relax a filter or press Reset filters."), unsafe_allow_html=True)
+    else:
+        left, right = st.columns([7, 3], gap="medium")
+        with left, st.container(border=True):
+            st.markdown(C.panel_title("Amount vs ML anomaly score",
+                                      "Lasso, box or click points to select · hover for the audit card"),
+                        unsafe_allow_html=True)
+            fig = charts.scatter_amount_vs_ml(VIEW, P, highlight=_selected_ids() or None)
+            event = st.plotly_chart(fig, key="scatter", on_select="rerun",
+                                    selection_mode=("points", "box", "lasso"),
+                                    config={"displaylogo": False})
+            picked = [pt["customdata"][0] for pt in (event.selection.points if event else [])
+                      if pt.get("customdata")]
+            if picked != st.session_state.get("_last_pick"):
+                st.session_state["_last_pick"] = picked
+                st.session_state["selected_txns"] = picked
+                if picked:
+                    first = VIEW[VIEW["txn_id"] == picked[0]]
+                    if not first.empty:
+                        st.session_state["deep_account"] = first.iloc[0]["account_id"]
+                        st.session_state["deep_txn"] = picked[0]
+        with right, st.container(border=True):
+            render_selection_panel()
+
+        c1, c2 = st.columns(2, gap="medium")
+        with c1, st.container(border=True):
+            st.markdown(C.panel_title("Control rule breakdown",
+                                      "Exceptions per control · confirmed vs false positive"
+                                      if HAS_LABELS else "Exceptions per control"),
+                        unsafe_allow_html=True)
+            st.plotly_chart(charts.rule_breakdown(VIEW, P), config={"displaylogo": False})
+        with c2, st.container(border=True):
+            st.markdown(C.panel_title("Control overlap matrix",
+                                      "How often controls, the ML flag and ground truth co-fire"),
+                        unsafe_allow_html=True)
+            st.plotly_chart(charts.rule_overlap_heatmap(VIEW, P), config={"displaylogo": False})
+
+    with st.container(border=True):
+        top_l, top_r = st.columns([4, 1])
+        top_l.markdown(C.panel_title("Anomaly pulse",
+                                     "Exception volume over time with rolling structuring spikes"),
+                       unsafe_allow_html=True)
+        freq = top_r.segmented_control("Granularity", ["Daily", "Hourly"], key="pulse_freq",
+                                       default="Daily", label_visibility="collapsed")
+        if VIEW.empty:
+            st.markdown(C.empty_state("No exceptions in the current view."), unsafe_allow_html=True)
+        else:
+            st.plotly_chart(charts.anomaly_pulse(VIEW, P, "h" if freq == "Hourly" else "D"),
+                            config={"displaylogo": False})
+
+    render_benchmark()
+
+
+def render_selection_panel() -> None:
+    sel = _selected_ids()
+    st.markdown(C.panel_title("Selection", "Synced with the queue and deep-dive"),
+                unsafe_allow_html=True)
+    if not sel:
+        counts = VIEW["risk_tier"].value_counts().reindex(theme.TIER_ORDER, fill_value=0)
+        st.markdown("".join(f"<div style='display:flex;justify-content:space-between;margin:6px 0'>"
+                            f"{C.tier_badge(t)}<b>{n:,}</b></div>" for t, n in counts.items() if n),
+                    unsafe_allow_html=True)
+        st.caption("Select points on the scatter to inspect them here, filter the exception queue, "
+                   "and open the account deep-dive.")
+        return
+    s = VIEW[VIEW["txn_id"].isin(sel)]
+    st.metric("Selected transactions", f"{len(s):,}")
+    st.markdown(f"**${s['amount'].sum():,.0f}** across **{s['account_id'].nunique():,}** accounts  \n"
+                f"Mean triage **{s['triage_score'].mean():.0f}** · "
+                f"{int(s['risk_tier'].isin(['Critical', 'High']).sum()):,} priority")
+    if HAS_LABELS:
+        st.markdown(f"Ground truth: **{int(s['ground_truth_anomaly'].sum()):,}** confirmed anomalies")
+    top = s.nlargest(6, "triage_score")[["txn_id", "account_id", "triage_score"]]
+    st.dataframe(top, hide_index=True, height=240, column_config={
+        "txn_id": "Txn", "account_id": "Account",
+        "triage_score": st.column_config.ProgressColumn("Triage", min_value=0, max_value=100, format="%.0f")})
+    if st.button("Clear selection", icon=":material/deselect:", width="stretch"):
+        st.session_state["selected_txns"] = []
+        st.rerun()
+
+
+def render_benchmark() -> None:
+    with st.container(border=True):
+        st.markdown(C.panel_title("Model benchmark",
+                                  "Static rules vs Isolation Forest vs combined triage · full population"),
+                    unsafe_allow_html=True)
+        st.plotly_chart(charts.benchmark_chart(METRICS, P), config={"displaylogo": False})
+        comp = pd.DataFrame(METRICS["comparison"]).rename(columns={
             "approach": "Approach", "precision": "Precision", "recall": "Recall", "f1": "F1",
-            "flagged": "Cases flagged", "true_positives": "True positives",
-            "false_positives": "False positives",
-        })
-        st.dataframe(
-            comp_df, hide_index=True,
-            column_config={
-                "Precision": st.column_config.NumberColumn(format="%.3f"),
-                "Recall": st.column_config.NumberColumn(format="%.3f"),
-                "F1": st.column_config.NumberColumn(format="%.3f"),
-                "Cases flagged": st.column_config.NumberColumn(format="localized"),
-                "True positives": st.column_config.NumberColumn(format="localized"),
-                "False positives": st.column_config.NumberColumn(format="localized"),
-            },
-        )
-        by_type = pd.DataFrame(metrics["recall_by_anomaly_type"]).T.reset_index()
-        by_type.columns = ["Anomaly type", "Count", "Static rules", "Isolation Forest", "Combined triage"]
-        by_type["Anomaly type"] = by_type["Anomaly type"].str.replace("_", " ").str.title()
-        st.markdown("**Recall by injected anomaly type**")
-        pct = st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)
-        st.dataframe(by_type, hide_index=True, column_config={
-            "Count": st.column_config.NumberColumn(format="%d"),
-            "Static rules": pct, "Isolation Forest": pct, "Combined triage": pct,
-        })
-    with b_right:
-        long = pd.DataFrame(metrics["comparison"]).melt(
-            id_vars="approach", value_vars=["precision", "recall", "f1"],
-            var_name="metric", value_name="value")
-        long["metric"] = long["metric"].map({"precision": "Precision", "recall": "Recall", "f1": "F1"})
-        fig = px.bar(long, x="approach", y="value", color="metric", barmode="group",
-                     color_discrete_sequence=SERIES, text_auto=".2f",
-                     labels={"approach": "", "value": "Score"})
-        fig.update_traces(marker_line=dict(color="#ffffff", width=2), textposition="outside",
-                          textfont=dict(color=INK_2, size=11),
-                          hovertemplate="%{x}<br>%{fullData.name}: %{y:.3f}<extra></extra>")
-        fig.update_yaxes(range=[0, 1.12], tickformat=".0%")
-        st.plotly_chart(style_fig(fig, 380), config={"displaylogo": False})
+            "flagged": "Cases flagged", "true_positives": "True positives", "false_positives": "False positives"})
+        a, b = st.columns([3, 2], gap="medium")
+        with a:
+            st.dataframe(comp, hide_index=True, column_config={
+                c: st.column_config.NumberColumn(format="%.3f") for c in ("Precision", "Recall", "F1")} | {
+                c: st.column_config.NumberColumn(format="localized")
+                for c in ("Cases flagged", "True positives", "False positives")})
+        with b:
+            by_type = METRICS.get("recall_by_anomaly_type") or {}
+            if by_type:
+                t = pd.DataFrame(by_type).T.reset_index()
+                t.columns = ["Anomaly type", "n", "Rules", "IForest", "Triage"]
+                t["Anomaly type"] = t["Anomaly type"].str.replace("_", " ").str.title()
+                pct = st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)
+                st.dataframe(t, hide_index=True, column_config={
+                    "n": st.column_config.NumberColumn(format="%d"), "Rules": pct, "IForest": pct, "Triage": pct})
+            else:
+                st.caption("Recall by anomaly type requires ground-truth labels.")
+        with st.expander("How the triage score works"):
+            cfg = METRICS["config"]
+            st.markdown(
+                f"- **SQL controls (DuckDB window functions):** velocity (4+ txns / 10 min), amount outlier "
+                f"(> 3x trailing 30-day average, ≥ 5 prior txns), structuring (3+ txns in [$9,000, $10,000) / 24h).\n"
+                f"- **Rule severity (0-100)** scales with breach magnitude.\n"
+                f"- **Isolation Forest:** contamination={cfg['contamination']}, {cfg['n_estimators']} trees, "
+                f"seed={cfg['random_state']}, {len(cfg['features'])} behavioural features → 0-100.\n"
+                f"- **Triage:** control fired → `{cfg['rule_weight']:.0%} × severity + "
+                f"{1 - cfg['rule_weight']:.0%} × ML`; otherwise `{cfg['ml_only_weight']:.0%} × ML`.\n"
+                f"- **Tiers:** Critical ≥ {cfg['critical_threshold']:.0f} · High ≥ {cfg['high_threshold']:.0f} · "
+                f"Medium ≥ {cfg['medium_threshold']:.0f} · Low otherwise.")
 
-    with st.expander("How the triage score works"):
-        cfg = metrics["config"]
-        st.markdown(
-            f"""
-- **SQL controls (DuckDB window functions):** velocity spike (4+ txns / 10 min), amount outlier
-  (> 3x trailing 30-day average, min. 5 prior txns), structuring (3+ txns of $9,000-$9,999 / 24h).
-- **Rule severity (0-100)** scales with breach magnitude, e.g. a 6x outlier outranks a 3.1x one.
-- **Isolation Forest** (contamination={cfg['contamination']}, {cfg['n_estimators']} trees,
-  seed={cfg['random_state']}) on {len(cfg['features'])} behavioural features, normalised to 0-100.
-- **Triage score:** if a control fired, `{cfg['rule_weight']:.0%} x rule severity + {1 - cfg['rule_weight']:.0%} x ML score`;
-  otherwise `{cfg['ml_only_weight']:.0%} x ML score` (ML-only escalation).
-- **Tiers:** Critical >= {cfg['critical_threshold']:.0f}, High >= {cfg['high_threshold']:.0f},
-  Medium >= {cfg['medium_threshold']:.0f}, otherwise Low.
-"""
-        )
 
-# --------------------------------------------------------------------------- #
-# Tab 2 - Audit exception queue
-# --------------------------------------------------------------------------- #
-with tab_queue:
-    top_l, top_r = st.columns([4, 1])
-    with top_l:
-        tier_counts = view["risk_tier"].value_counts().reindex(TIER_ORDER, fill_value=0)
-        st.markdown(
-            f"**{len(view):,} exceptions** match the current filters, sorted by triage score: "
-            + "  ·  ".join(f"{t} **{n:,}**" for t, n in tier_counts.items() if t in tiers)
-        )
-    show_gt = top_r.checkbox("Show ground truth", value=False,
-                             help="Synthetic label for validation; not available in production.")
+QUEUE_COLUMNS = ["txn_id", "risk_tier", "triage_score", "account_id", "amount", "rules_triggered",
+                 "audit_reason", "ml_anomaly_score", "timestamp", "merchant_category", "channel", "country"]
 
+
+@guarded("Exception Queue")
+def render_queue() -> None:
+    sel = _selected_ids()
+    c1, c2, c3 = st.columns([3, 2, 1.2], vertical_alignment="bottom")
+    text_q = c1.text_input("Search audit rationale", placeholder="e.g. structuring, KY, off-hours",
+                           key="q_text")
+    only_sel = c2.toggle(f"Only scatter selection ({len(sel):,})", value=bool(sel), disabled=not sel,
+                         key="q_only_sel")
+    show_gt = c3.toggle("Ground truth", value=False, disabled=not HAS_LABELS, key="q_gt",
+                        help="Synthetic validation label; not available in production.")
+    q = VIEW
+    if only_sel and sel:
+        q = q[q["txn_id"].isin(sel)]
+    if text_q.strip():
+        q = q[q["audit_reason"].str.contains(text_q.strip(), case=False, regex=False)]
+
+    counts = q["risk_tier"].value_counts().reindex(theme.TIER_ORDER, fill_value=0)
+    st.markdown(f"<div class='chips'><span class='pill accent'>{len(q):,} exceptions</span>"
+                + "".join(f"<span style='margin-right:6px'>{C.tier_badge(t)} {n:,}</span>"
+                          for t, n in counts.items() if n) + "</div>", unsafe_allow_html=True)
+    if q.empty:
+        st.markdown(C.empty_state("No exceptions match. Clear the search or relax the sidebar filters."),
+                    unsafe_allow_html=True)
+        return
     cols = QUEUE_COLUMNS + (["ground_truth_anomaly", "anomaly_type"] if show_gt else [])
-    queue_df = view[cols].copy()
-    queue_df["risk_tier"] = queue_df["risk_tier"].astype(str)
-    queue_df["rules_triggered"] = queue_df["rules_triggered"].replace("", "-")
-
-    st.dataframe(
-        queue_df, hide_index=True, height=560,
+    table = q[cols].copy()
+    table["risk_tier"] = table["risk_tier"].map(lambda t: f"{theme.TIER_GLYPHS.get(t, '')} {t}")
+    table["rules_triggered"] = table["rules_triggered"].replace("", "-")
+    event = st.dataframe(
+        table, hide_index=True, height=560, on_select="rerun", selection_mode="single-row", key="queue_df",
         column_config={
             "txn_id": "Txn ID",
-            "timestamp": st.column_config.DatetimeColumn("Timestamp", format="YYYY-MM-DD HH:mm"),
+            "risk_tier": st.column_config.TextColumn("Tier", width="small"),
+            "triage_score": st.column_config.ProgressColumn("Triage", min_value=0, max_value=100, format="%.0f"),
             "account_id": "Account",
             "amount": st.column_config.NumberColumn("Amount", format="dollar"),
-            "merchant_category": "Merchant category",
-            "channel": "Channel",
-            "country": "Country",
-            "rules_triggered": "Rules triggered",
-            "ml_anomaly_score": st.column_config.NumberColumn("ML score", format="%.0f"),
-            "triage_score": st.column_config.ProgressColumn(
-                "Triage score", min_value=0, max_value=100, format="%.0f"),
-            "risk_tier": "Risk tier",
+            "rules_triggered": "Controls",
             "audit_reason": st.column_config.TextColumn("Audit rationale", width="large"),
+            "ml_anomaly_score": st.column_config.NumberColumn("ML", format="%.0f"),
+            "timestamp": st.column_config.DatetimeColumn("Timestamp", format="YYYY-MM-DD HH:mm"),
+            "merchant_category": "Merchant", "channel": "Channel", "country": "Country",
             "ground_truth_anomaly": st.column_config.CheckboxColumn("Ground truth"),
             "anomaly_type": "Injected type",
-        },
-    )
+        })
+    rows = event.selection.rows if event else []
+    if rows:
+        r = q.iloc[rows[0]]
+        st.session_state["deep_account"], st.session_state["deep_txn"] = r["account_id"], r["txn_id"]
+        st.success(f"{r['txn_id']} selected - open **Account Deep-Dive** for {r['account_id']}.",
+                   icon=":material/person_search:")
+    st.download_button("Download exception queue (CSV)", q[cols].to_csv(index=False).encode("utf-8"),
+                       file_name="audit_exception_queue.csv", mime="text/csv", type="primary",
+                       icon=":material/download:")
 
-    st.download_button(
-        "Download exception queue (CSV)",
-        data=queue_df.to_csv(index=False).encode("utf-8"),
-        file_name="audit_exception_queue.csv",
-        mime="text/csv",
-        type="primary",
-        icon=":material/download:",
-        disabled=queue_df.empty,
-    )
+
+@guarded("Account Deep-Dive")
+def render_deep_dive() -> None:
+    ranked = (DF[DF["is_exception"] == 1].groupby("account_id")["triage_score"].max()
+              .sort_values(ascending=False))
+    accounts = list(dict.fromkeys(list(ranked.index) + sorted(DF["account_id"].unique())))
+    default = st.session_state.get("deep_account")
+    if default not in accounts:
+        default = accounts[0] if accounts else None
+    if default is None:
+        st.markdown(C.empty_state("No accounts available."), unsafe_allow_html=True)
+        return
+    acct_id = st.selectbox("Account", accounts, index=accounts.index(default), key="deep_select",
+                           help="Pre-filled from your scatter or queue selection; ranked by peak triage.")
+    st.session_state["deep_account"] = acct_id
+    acct = DF[DF["account_id"] == acct_id].sort_values("timestamp")
+
+    exc = acct[acct["is_exception"] == 1]
+    mini = [
+        C.Kpi("Transactions", f"{len(acct):,}", f"{acct['timestamp'].min():%b %d} → {acct['timestamp'].max():%b %d}",
+              accent=P.accent),
+        C.Kpi("Exceptions", f"{len(exc):,}", f"{len(exc) / max(len(acct), 1):.0%} of activity",
+              accent=P.tiers["Medium"]),
+        C.Kpi("Priority cases", f"{int(acct['priority_flag'].sum()):,}", "Critical + High",
+              accent=P.tiers["Critical"]),
+        C.Kpi("Peak triage", f"{acct['triage_score'].max():.0f}", "of 100", accent=P.tiers["High"]),
+        C.Kpi("Total volume", f"${acct['amount'].sum():,.0f}", f"median ${acct['amount'].median():,.0f}",
+              accent=P.tiers["Low"]),
+        C.Kpi("Foreign share", f"{acct['is_foreign'].mean():.0%}",
+              f"{acct['country'].nunique()} countries · {acct['channel'].nunique()} channels", accent=P.neutral),
+    ]
+    st.markdown(C.kpi_bento(mini), unsafe_allow_html=True)
+
+    txn_options = (exc if not exc.empty else acct).sort_values("triage_score", ascending=False)["txn_id"].tolist()
+    chosen = st.session_state.get("deep_txn")
+    if chosen not in txn_options:
+        chosen = txn_options[0]
+
+    left, right = st.columns([3, 2], gap="medium")
+    with right, st.container(border=True):
+        st.markdown(C.panel_title("Transaction under review"), unsafe_allow_html=True)
+
+        def _label(t: str) -> str:
+            r = acct[acct["txn_id"] == t].iloc[0]
+            return f"{t} · {r['risk_tier']} {r['triage_score']:.0f} · ${r['amount']:,.2f}"
+
+        txn_id = st.selectbox("Transaction", txn_options, index=txn_options.index(chosen),
+                              key="deep_txn_select", format_func=_label)
+        st.session_state["deep_txn"] = txn_id
+        row = acct[acct["txn_id"] == txn_id].iloc[0]
+        st.markdown(f"{C.tier_badge(row['risk_tier'])} &nbsp; triage **{row['triage_score']:.0f}** · "
+                    f"ML **{row['ml_anomaly_score']:.0f}** · rule severity **{row['rule_severity']:.0f}**",
+                    unsafe_allow_html=True)
+        st.markdown(C.chips([r.strip() for r in str(row["rules_triggered"]).split(";") if r.strip()]
+                            or ["No static control fired"]), unsafe_allow_html=True)
+        st.markdown(C.reason_box(row["audit_reason"] or "Within expected behaviour - no exception raised."),
+                    unsafe_allow_html=True)
+    with left, st.container(border=True):
+        st.markdown(C.panel_title("Transaction timeline", "Marker size = triage score · shape + colour = tier"),
+                    unsafe_allow_html=True)
+        st.plotly_chart(charts.account_timeline(acct, P, txn_id), config={"displaylogo": False})
+
+    with st.container(border=True):
+        st.markdown(C.panel_title("Behavioural signal profile",
+                                  "How unusual each feature is for this transaction vs the whole population "
+                                  "(percentile; the Isolation Forest itself is not additive)"),
+                    unsafe_allow_html=True)
+        st.plotly_chart(charts.feature_signal_bar(charts.feature_signals(row, DF), P),
+                        config={"displaylogo": False})
+
+    with st.expander(f"All {len(acct):,} transactions for {acct_id}"):
+        st.dataframe(acct[["txn_id", "timestamp", "amount", "channel", "country", "risk_tier", "triage_score",
+                           "rules_triggered"]].sort_values("timestamp", ascending=False), hide_index=True,
+                     column_config={"amount": st.column_config.NumberColumn(format="dollar"),
+                                    "triage_score": st.column_config.ProgressColumn(
+                                        "Triage", min_value=0, max_value=100, format="%.0f")})
+
+
+with tab_overview:
+    render_overview()
+with tab_queue:
+    render_queue()
+with tab_deep:
+    render_deep_dive()
+
+state.persist_session(PERSIST_KEYS)

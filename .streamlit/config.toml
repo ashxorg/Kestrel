@@ -1,12 +1,49 @@
+# Native light + dark themes. The in-app toggle switches between them; the
+# app defaults to the institutional dark slate palette on first visit.
+
 [theme]
-base = "light"
-primaryColor = "#257de0"
+baseRadius = "0.6rem"
+buttonRadius = "0.55rem"
+showWidgetBorder = true
+showSidebarBorder = true
+font = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif"
+headingFontWeights = [700, 650, 600]
+
+[theme.dark]
+primaryColor = "#4c8dff"
+backgroundColor = "#0b1220"
+secondaryBackgroundColor = "#131c31"
+textColor = "#e2e8f0"
+borderColor = "#22304d"
+dataframeBorderColor = "#1c2740"
+dataframeHeaderBackgroundColor = "#131c31"
+codeBackgroundColor = "#0f1729"
+
+[theme.dark.sidebar]
+backgroundColor = "#0e1628"
+secondaryBackgroundColor = "#152038"
+
+[theme.light]
+primaryColor = "#1f6fd6"
+backgroundColor = "#f6f8fb"
+secondaryBackgroundColor = "#eef2f7"
+textColor = "#0f172a"
+borderColor = "#d9e0ea"
+dataframeBorderColor = "#e3e8f0"
+dataframeHeaderBackgroundColor = "#eef2f7"
+codeBackgroundColor = "#eef2f7"
+
+[theme.light.sidebar]
 backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#f9f9f9"
-textColor = "#191919"
+secondaryBackgroundColor = "#f1f4f9"
+
+[client]
+showErrorDetails = "none"   # never leak raw tracebacks to viewers
+toolbarMode = "minimal"
 
 [server]
 headless = true
+maxUploadSize = 200
 
 [browser]
 gatherUsageStats = false
