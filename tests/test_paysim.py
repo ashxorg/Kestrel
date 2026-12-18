@@ -237,3 +237,12 @@ class TestPackIntegration:
         ids = {d.id: d for d in found}
         assert "paysim" in ids and ids["paysim"].is_large and ids["paysim"].pack is get_pack("mobile_money")
         assert registry.new_upload_id("My File (v2).csv", built["root"] / "data") == "my-file-v2"
+
+
+def test_find_source_accepts_the_kaggle_file_name(tmp_path):
+    from src.paysim.pipeline import find_source
+
+    kaggle = tmp_path / "PS_20174392719_1491204439457_log.csv"
+    make_sample(50, seed=1).to_csv(kaggle, index=False)
+    (tmp_path / "notes.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    assert find_source(tmp_path) == kaggle

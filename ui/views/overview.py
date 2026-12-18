@@ -74,8 +74,8 @@ def insights(ctx: Ctx) -> list[str]:
         beh = comp.get("Behaviour-only Model", {})
         out.append(C.insight(
             "Leakage audit",
-            f"With balance fields the model reaches PR-AUC {ab['full_model']['average_precision']:.3f}; without them "
-            f"{ab['behaviour_only']['average_precision']:.3f}. PaySim balances nearly encode the label, so the "
+            f"With balance fields the model reaches PR-AUC {ab['full_model']['average_precision']:.4f}; without them "
+            f"{ab['behaviour_only']['average_precision']:.4f}. PaySim balances nearly encode the label, so the "
             f"behaviour-only model (precision {beh.get('precision', 0):.2f}, recall {beh.get('recall', 0):.2f}) is the "
             "honest estimate for a real ledger.", "warn"))
     controls = ctx.metrics.get("controls")

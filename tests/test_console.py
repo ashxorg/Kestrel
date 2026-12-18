@@ -129,7 +129,7 @@ class TestBriefingCaveats:
                                                "behaviour_only": {"average_precision": 0.51}},
                                   "prior_shift": 4.27}}
         caveats = llm.metric_caveats(metrics)
-        assert any("0.510" in c for c in caveats) and any("4.3x" in c for c in caveats)
+        assert any("0.5100" in c for c in caveats) and any("4.3x" in c for c in caveats)
 
     def test_unlabelled_data_says_so(self):
         assert any("no fraud labels" in c for c in llm.metric_caveats({"has_labels": False}))

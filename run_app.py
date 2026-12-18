@@ -34,7 +34,6 @@ REQUIREMENTS = ROOT / "requirements.txt"
 REQ_MARKER = VENV_DIR / ".requirements.sha256"
 DATA_DIR = ROOT / "data"
 REQUIRED_OUTPUTS = [DATA_DIR / "scored_transactions.parquet", DATA_DIR / "metrics.json"]
-PAYSIM_SOURCE = ROOT / "dataset" / "Synthetic_Financial_Datasets_For_Fraud_Detection.csv"
 PAYSIM_METRICS = DATA_DIR / "paysim" / "metrics.json"
 IN_VENV_FLAG = "CONTROL_ENGINE_LAUNCHER_IN_VENV"
 
@@ -126,10 +125,13 @@ def main(argv: list[str]) -> None:
     else:
         step("Using existing results in data/ (pass --refresh to rebuild)")
 
-    if PAYSIM_SOURCE.exists() and not PAYSIM_METRICS.exists() and not args.skip_paysim:
+    from src.paysim.pipeline import find_source  # needs the venv's packages, so imported here
+
+    paysim_source = find_source()
+    if paysim_source.exists() and not PAYSIM_METRICS.exists() and not args.skip_paysim:
         step("Building the PaySim run (6.36M rows, out-of-core; ~8 minutes once, cached afterwards)")
         run([sys.executable, "-u", "-m", "src.paysim"])
-    elif not PAYSIM_SOURCE.exists() and not PAYSIM_METRICS.exists():
+    elif not paysim_source.exists() and not PAYSIM_METRICS.exists():
         print("    PaySim CSV not found in dataset/ - the console will serve the demo dataset only.")
 
     report_local_ai()

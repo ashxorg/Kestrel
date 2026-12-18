@@ -424,8 +424,8 @@ def metric_caveats(metrics: dict) -> list[str]:
     full = (abl.get("full_model") or {}).get("average_precision")
     beh = (abl.get("behaviour_only") or {}).get("average_precision")
     if full is not None and beh is not None and full - beh > 0.2:
-        out.append(f"Near-perfect scores (PR-AUC {full:.3f}) come from balance fields that encode how the "
-                   f"simulator injects fraud; a behaviour-only model reaches PR-AUC {beh:.3f}, a more realistic "
+        out.append(f"Near-perfect scores (PR-AUC {full:.4f}) come from balance fields that encode how the "
+                   f"simulator injects fraud; a behaviour-only model reaches PR-AUC {beh:.4f}, a more realistic "
                    "expectation for production data.")
     shift = ev.get("prior_shift")
     if isinstance(shift, (int, float)) and shift > 1.5:
@@ -438,39 +438,72 @@ def metric_caveats(metrics: dict) -> list[str]:
     return out
 
 
-def fallback_briefing(metrics: dict) -> str:
-    f = metrics_facts(metrics)
+def _money(v: float) -> str:
+    for size, unit in ((1e9, "B"), (1e6, "M"), (1e3, "k")):
+        if abs(v) >= size:
+            return f"${v / size:,.2f}{unit}"
+    return f"${v:,.0f}"
+
+
+def briefing_findings(metrics: dict) -> dict[str, str]:
+    """Verified, pre-worded findings. A small local model only rephrases these, so it
+    never has to read nested JSON (where 3B models confuse rows and invent numbers)."""
     comp = {r["approach"]: r for r in metrics.get("comparison", [])}
     tri, rules = comp.get("Combined Triage", {}), comp.get("Static SQL Rules", {})
-    q = f.get("queue", {})
-    parts = [f"{f.get('dataset')}: {f.get('transactions') or 0:,} transactions scored ({f.get('period')})."]
-    if tri.get("precision") is not None:
-        parts.append(f"Combined triage reaches precision {tri['precision']:.1%} and recall {tri['recall']:.1%} "
-                     f"against static rules at {rules.get('precision', 0):.1%} / {rules.get('recall', 0):.1%}.")
-    if q:
-        parts.append(f"The priority queue holds {q.get('triage_priority_queue', 0):,} cases versus "
-                     f"{q.get('static_rules_queue', 0):,} rule alerts "
-                     f"({q.get('queue_reduction_pct', 0):.1f}% smaller), "
-                     f"saving about {q.get('analyst_hours_saved', 0):,.0f} analyst hours.")
-    tiers = f.get("risk_tiers", {})
-    if tiers:
-        parts.append("Tiers - " + ", ".join(f"{k}: {v:,}" for k, v in tiers.items() if v is not None) + ".")
-    if f.get("caveats"):
-        parts.append("Caveat: " + f["caveats"][0])
-    return " ".join(parts)
+    q, ds = metrics.get("queue", {}), metrics.get("dataset", {})
+    out: dict[str, str] = {}
+    if tri.get("precision") is not None and rules.get("precision") is not None:
+        out["Headline"] = (f"Across {ds.get('transactions') or 0:,} transactions, combined triage flags "
+                           f"{tri.get('flagged', 0):,} with precision "
+                           f"{tri['precision']:.1%} and recall {tri['recall']:.1%}; the static SQL rules alone flag "
+                           f"{rules.get('flagged', 0):,} with precision {rules['precision']:.1%} and recall "
+                           f"{rules['recall']:.1%}.")
+    else:
+        out["Headline"] = (f"{ds.get('transactions') or 0:,} transactions were scored; the data has no fraud labels, "
+                           f"so results are reported as alert volumes, not accuracy.")
+    controls = [c for c in metrics.get("controls", []) if c.get("precision") is not None]
+    if controls:
+        best = max(controls, key=lambda c: (c["precision"] * c["recall"], c["flagged"]))
+        noisy = max(controls, key=lambda c: c["flagged"])
+        out["Coverage"] = (f"The sharpest control is {best['label'].lower()} (precision {best['precision']:.0%}, "
+                           f"recall {best['recall']:.0%}); {noisy['label'].lower()} raises the most alerts "
+                           f"({noisy['flagged']:,}) at {noisy['precision']:.1%} precision.")
+    elif comp.get("Isolation Forest", {}).get("recall") is not None:
+        iso = comp["Isolation Forest"]
+        out["Coverage"] = (f"The Isolation Forest alone reaches recall {iso['recall']:.1%} at precision "
+                           f"{iso['precision']:.1%}; fusing it with the rules lifts precision to "
+                           f"{tri.get('precision', 0):.1%}.")
+    if q.get("static_rules_queue"):
+        text = (f"The review queue shrinks from {q['static_rules_queue']:,} rule alerts to "
+                f"{q.get('triage_priority_queue', 0):,} priority cases ({q.get('queue_reduction_pct', 0):.1f}% "
+                f"fewer), saving about {q.get('analyst_hours_saved', 0):,.0f} analyst hours "
+                + (f"over the {q['cycle_days']:g}-day test window" if q.get("cycle_days") else "per review cycle"))
+        if q.get("analyst_hours_saved_annualized"):
+            text += f", which annualises to about {q['analyst_hours_saved_annualized']:,.0f} hours"
+        if q.get("fraud_value_intercepted"):
+            text += f"; the priority queue holds {_money(q['fraud_value_intercepted'])} of fraud value"
+        out["Workload"] = text + "."
+    caveats = metric_caveats(metrics)
+    if caveats:
+        out["Caveat"] = caveats[0]
+    return out
+
+
+def fallback_briefing(metrics: dict) -> str:
+    return "\n".join(f"- **{k}:** {v}" for k, v in briefing_findings(metrics).items())
 
 
 def executive_briefing(metrics: dict, stream: bool = False):
     """Board-ready summary grounded in metrics.json. Returns (text|iterator, source)."""
     if llm_enabled():
         try:
-            facts = json.dumps(metrics_facts(metrics), default=_fmt, indent=1)
+            findings = "\n".join(f"{k}: {v}" for k, v in briefing_findings(metrics).items())
             msgs = [{"role": "system", "content": "You are a Chief Risk Officer's analyst. " + _NARRATIVE_RULES},
                     {"role": "user", "content": (
-                        "Write an executive briefing (under 130 words): headline result, what the controls and models "
-                        "catch, workload impact, and one caveat taken from FACTS.caveats. Precision 1.0 means no "
-                        "false positives. Use bullet points.\n"
-                        f"FACTS (JSON):\n{facts}")}]
+                        "Rewrite these verified findings as an executive briefing for a board: one markdown bullet "
+                        "per finding, starting with its bold label. Keep every number exactly as written, keep each "
+                        "finding attached to the approach or control it names, and add no other numbers. "
+                        "Under 130 words.\n\nFINDINGS:\n" + findings)}]
             if stream:
                 return chat_stream(msgs, max_tokens=260), "llm"
             return chat(msgs, max_tokens=260).strip(), "llm"

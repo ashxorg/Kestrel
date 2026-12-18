@@ -54,6 +54,8 @@ from src.paysim.transform import (
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SOURCE = ROOT / "dataset" / "Synthetic_Financial_Datasets_For_Fraud_Detection.csv"
 DEFAULT_OUT = ROOT / "data" / "paysim"
+PAYSIM_HEADER = {"step", "type", "amount", "nameOrig", "oldbalanceOrg", "newbalanceOrig", "nameDest",
+                 "oldbalanceDest", "newbalanceDest"}
 PIPELINE_VERSION = "2.0.0"
 APP_MEDIUM_CAP, APP_LOW_EXC_SAMPLE, APP_BACKGROUND_SAMPLE = 40_000, 25_000, 20_000
 
@@ -438,6 +440,22 @@ def _model_card(paths: Paths, metrics: dict, bundle: ModelBundle) -> None:
 # --------------------------------------------------------------------------- #
 # Orchestration
 # --------------------------------------------------------------------------- #
+def find_source(folder: Path | None = None) -> Path:
+    """The PaySim CSV in dataset/, whatever it is called.
+
+    Kaggle ships it as PS_20174392719_1491204439457_log.csv; any CSV whose header has the
+    PaySim columns is accepted, so it never needs renaming."""
+    folder = Path(folder or DEFAULT_SOURCE.parent)
+    if folder == DEFAULT_SOURCE.parent and DEFAULT_SOURCE.exists():
+        return DEFAULT_SOURCE
+    for path in sorted(folder.glob("*.csv")) if folder.is_dir() else []:
+        with path.open(encoding="utf-8", errors="ignore") as fh:
+            header = {c.strip().strip('"') for c in fh.readline().split(",")}
+        if PAYSIM_HEADER <= header:
+            return path
+    return DEFAULT_SOURCE
+
+
 def run(source: Path | str = DEFAULT_SOURCE, out_dir: Path | str = DEFAULT_OUT, mode: str = "train",
         models_dir: Path | str | None = None, name: str | None = None, force: bool = False,
         rules: MobileRuleConfig = MobileRuleConfig(), cfg: MobileTriageConfig = MobileTriageConfig(),
@@ -483,8 +501,9 @@ def run(source: Path | str = DEFAULT_SOURCE, out_dir: Path | str = DEFAULT_OUT, 
                 shutil.copytree(mdir, paths.models, dirs_exist_ok=True)
         stages.run("score", lambda: _score(paths, bundle, cfg, rules), paths.scored, "chunked, out-of-core")
         stages.run("gold", lambda: _gold(con, paths), paths.app_frame, "working set, hourly, what-if")
-        dataset = _dataset_facts(con, paths, name or ("PaySim mobile money" if source == DEFAULT_SOURCE
-                                                       else source.stem))
+        in_dataset_dir = Path(source).resolve().parent == DEFAULT_SOURCE.parent.resolve()
+        dataset = _dataset_facts(con, paths, name or ("PaySim mobile money" if in_dataset_dir
+                                                       else Path(source).stem))
         metrics = stages.run("evaluate", lambda: _evaluate(con, paths, bundle, cfg, rules, has_labels, mode, dataset),
                              detail="out-of-time test window")
         metrics["quality"] = {"passed": report["passed"], **report["summary"]}
@@ -543,7 +562,8 @@ def reevaluate(out_dir: Path | str = DEFAULT_OUT, rules: MobileRuleConfig = Mobi
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="PaySim / mobile-money control-testing pipeline")
-    ap.add_argument("--source", default=str(DEFAULT_SOURCE), help="PaySim-shaped CSV / TSV / Parquet file")
+    ap.add_argument("--source", default=None,
+                    help="PaySim-shaped CSV / TSV / Parquet file (default: the PaySim CSV found in dataset/)")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="output directory (default data/paysim)")
     ap.add_argument("--mode", choices=["train", "score"], default="train")
     ap.add_argument("--models", default=None, help="trained models directory for --mode score")
@@ -556,7 +576,7 @@ def main(argv: list[str] | None = None) -> None:
             reevaluate(args.out)
             m = {}
         else:
-            m = run(args.source, args.out, args.mode, args.models, args.name, args.force)
+            m = run(args.source or find_source(), args.out, args.mode, args.models, args.name, args.force)
     except (ingest.IngestError, quality.ContractViolation, ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
