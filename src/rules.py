@@ -96,17 +96,25 @@ def build_rules_sql(cfg: RuleConfig = RuleConfig(), source: str = "transactions"
             ) AS txns_trailing_10m
         FROM base
     ),
-    velocity AS (
+    velocity_peak AS (
         SELECT
             txn_id,
             txns_trailing_10m,
-            -- Did any transaction in the next 10 minutes close a 4+ window that includes this row?
-            MAX(CASE WHEN txns_trailing_10m >= {cfg.velocity_min_txns} THEN 1 ELSE 0 END) OVER (
+            -- Largest 10-minute window that contains this row: the max trailing count of
+            -- any transaction in the next 10 minutes (each closes a window holding this row).
+            MAX(txns_trailing_10m) OVER (
                 PARTITION BY account_id
                 ORDER BY ts_epoch
                 RANGE BETWEEN CURRENT ROW AND {vw} FOLLOWING
-            ) AS rule_velocity_spike
+            ) AS velocity_peak_10m
         FROM velocity_trailing
+    ),
+    velocity AS (
+        SELECT
+            *,
+            CASE WHEN velocity_peak_10m >= {cfg.velocity_min_txns} THEN 1 ELSE 0 END
+                AS rule_velocity_spike
+        FROM velocity_peak
     ),
 
     -- ---------------------------------------------------------------------
@@ -161,18 +169,26 @@ def build_rules_sql(cfg: RuleConfig = RuleConfig(), source: str = "transactions"
             ) AS near_ctr_trailing_24h
         FROM near_threshold
     ),
-    structuring AS (
+    structuring_peak AS (
         SELECT
             txn_id,
+            is_near_ctr,
             near_ctr_trailing_24h,
-            -- Only near-threshold rows can be part of a structuring pattern.
-            is_near_ctr * MAX(CASE WHEN near_ctr_trailing_24h >= {cfg.structuring_min_txns}
-                                   THEN 1 ELSE 0 END) OVER (
+            -- Most near-threshold txns in any 24h window containing this row.
+            MAX(near_ctr_trailing_24h) OVER (
                 PARTITION BY account_id
                 ORDER BY ts_epoch
                 RANGE BETWEEN CURRENT ROW AND {sw} FOLLOWING
-            ) AS rule_structuring
+            ) AS near_ctr_peak_24h
         FROM structuring_trailing
+    ),
+    structuring AS (
+        SELECT
+            *,
+            -- Only near-threshold rows can be part of a structuring pattern.
+            is_near_ctr * CASE WHEN near_ctr_peak_24h >= {cfg.structuring_min_txns}
+                               THEN 1 ELSE 0 END AS rule_structuring
+        FROM structuring_peak
     ),
 
     -- ---------------------------------------------------------------------
@@ -182,9 +198,11 @@ def build_rules_sql(cfg: RuleConfig = RuleConfig(), source: str = "transactions"
         SELECT
             b.* EXCLUDE (ts_epoch),
             v.txns_trailing_10m,
+            v.velocity_peak_10m,
             a.prior_avg_amount,
             a.prior_txn_count,
             s.near_ctr_trailing_24h,
+            s.near_ctr_peak_24h,
             CAST(v.rule_velocity_spike AS TINYINT) AS rule_velocity_spike,
             CAST(a.rule_amount_outlier AS TINYINT) AS rule_amount_outlier,
             CAST(s.rule_structuring    AS TINYINT) AS rule_structuring
@@ -262,7 +280,7 @@ def main(in_path: Path = DEFAULT_IN, out_path: Path = DEFAULT_OUT) -> pd.DataFra
     recall = ruled[gt].groupby("anomaly_type")["rule_flag"].mean().sort_values(ascending=False)
     for name, val in recall.items():
         print(f"  - {name:<16} {val:6.1%}")
-    print(f"Saved -> {out_path}")
+    print(f"Saved -> {Path(out_path).name}")
     return ruled
 
 

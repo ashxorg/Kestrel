@@ -385,7 +385,7 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
     print(f"Injected anomalies: {n_anom:,} ({n_anom / len(df):.2%})")
     for name, cnt in df.loc[df["anomaly_type"] != "none", "anomaly_type"].value_counts().items():
         print(f"  - {name:<16} {cnt:>5,}")
-    print(f"Saved -> {path.relative_to(path.parents[1]) if path.is_relative_to(DATA_DIR.parent) else path}")
+    print(f"Saved -> {path.relative_to(DATA_DIR.parent).as_posix() if path.resolve().is_relative_to(DATA_DIR.parent) else path}")
     return df
 
 

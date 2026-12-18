@@ -15,6 +15,9 @@ htmlcov/
 # Generated data (regenerated deterministically by ./run.sh)
 data/*.csv
 data/*.parquet
+data/*.json
+data/*
+!data/.gitkeep
 
 # Editor / OS
 .vscode/
