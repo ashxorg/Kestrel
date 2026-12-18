@@ -147,3 +147,15 @@ class TestUploadScoring:
         again = pipeline.score_dataframe(sample).scored
         assert len(again) == len(sample)
         assert set(again["risk_tier"]) <= {"Critical", "High", "Medium", "Low"}
+
+
+class TestReviewedMapping:
+    def test_auto_map_false_respects_unmapped_label(self, transactions):
+        from src.pipeline import score_dataframe
+        raw = transactions.head(3000).rename(columns={"ground_truth_anomaly": "label"})
+        mapping = {"account_id": "account_id", "timestamp": "timestamp", "amount": "amount",
+                   "txn_id": "txn_id", "ground_truth_anomaly": None}
+        ds = score_dataframe(raw, mapping=mapping, auto_map=False)
+        assert "ground_truth_anomaly" not in ds.scored.columns and ds.metrics["has_labels"] is False
+        auto = score_dataframe(raw)
+        assert auto.metrics["has_labels"] is True

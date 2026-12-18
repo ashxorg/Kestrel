@@ -290,3 +290,67 @@ def feature_signal_bar(signals: pd.DataFrame, p: Palette) -> go.Figure:
     fig.update_layout(**plotly_layout(p, 300, margin=dict(l=8, r=70, t=10, b=8), showlegend=False))
     fig.update_xaxes(range=[0, 100], title_text="Percentile vs all transactions", ticksuffix="")
     return fig
+
+
+# --------------------------------------------------------------------------- #
+# Investigate + what-if
+# --------------------------------------------------------------------------- #
+def top_accounts_bar(frame: pd.DataFrame, metric_col: str, metric_label: str, p: Palette) -> go.Figure:
+    """Horizontal ranking of accounts returned by a top-N investigation."""
+    f = frame.head(25).iloc[::-1]
+    fig = go.Figure(go.Bar(
+        y=f["account_id"], x=f[metric_col], orientation="h",
+        marker=dict(color=p.accent, line=dict(color=p.surface, width=2)),
+        customdata=np.stack([f["priority_cases"], f["max_triage"]], axis=1),
+        hovertemplate="<b>%{y}</b><br>" + metric_label + ": %{x:,.0f}<br>Priority cases: %{customdata[0]:,}"
+                      "<br>Peak triage: %{customdata[1]:.0f}<extra></extra>"))
+    fig.add_scatter(y=f["account_id"], x=f[metric_col], mode="text", showlegend=False, hoverinfo="skip",
+                    text=[f"  {v:,.0f}" for v in f[metric_col]], textposition="middle right",
+                    textfont=dict(color=p.text_2, size=11))
+    fig.update_layout(**plotly_layout(p, max(260, 26 * len(f) + 60), bargap=0.35, showlegend=False))
+    fig.update_xaxes(title_text=metric_label, range=[0, max(1, float(f[metric_col].max())) * 1.18])
+    return fig
+
+
+def threshold_tradeoff(curve: pd.DataFrame, p: Palette, current: float) -> go.Figure:
+    """Precision/recall (left, shared 0-1 scale) and queue size (right) vs the High cut-off."""
+    labelled = curve["precision"].notna().any()
+    fig = make_subplots(rows=1, cols=2, column_widths=[0.6, 0.4], horizontal_spacing=0.09,
+                        subplot_titles=("Priority-queue precision & recall" if labelled else "Labels unavailable",
+                                        "Priority-queue size"))
+    if labelled:
+        for col, name, color in (("precision", "Precision", p.series[0]), ("recall", "Recall", p.series[1])):
+            fig.add_scatter(x=curve["threshold"], y=curve[col], mode="lines", name=name,
+                            line=dict(color=color, width=2),
+                            hovertemplate="High cut-off %{x:.0f}<br>" + name + ": <b>%{y:.1%}</b><extra></extra>",
+                            row=1, col=1)
+    fig.add_scatter(x=curve["threshold"], y=curve["queue"], mode="lines", name="Cases", showlegend=False,
+                    line=dict(color=p.accent, width=2), fill="tozeroy", fillcolor=p.accent_soft,
+                    hovertemplate="High cut-off %{x:.0f}<br>Cases: <b>%{y:,}</b><extra></extra>", row=1, col=2)
+    for col in (1, 2):
+        fig.add_vline(x=current, line=dict(color=p.text_3, width=1, dash="dot"), row=1, col=col)
+    layout = plotly_layout(p, 320, margin=dict(l=8, r=12, t=70, b=8), hovermode="x unified")
+    layout["legend"] = {**layout["legend"], "y": 1.17}
+    fig.update_layout(**{k: v for k, v in layout.items() if k not in ("xaxis", "yaxis")})
+    fig.update_xaxes(gridcolor=p.grid, linecolor=p.axis, tickfont=dict(color=p.text_2, size=11),
+                     title_text="High-tier cut-off (triage score)", title_font=dict(color=p.text_2, size=11))
+    fig.update_yaxes(gridcolor=p.grid, linecolor=p.axis, tickfont=dict(color=p.text_2, size=11), zeroline=False)
+    fig.update_yaxes(range=[0, 1.05], tickformat=".0%", row=1, col=1)
+    fig.update_annotations(font=dict(color=p.text_2, size=12))
+    for ann, x in zip(fig.layout.annotations, [0, 0.64]):
+        ann.update(x=x, xanchor="left")
+    return fig
+
+
+def scenario_comparison(rows: pd.DataFrame, p: Palette) -> go.Figure:
+    """Priority queue per saved scenario, annotated with recall where labels exist."""
+    fig = go.Figure(go.Bar(
+        x=rows["Scenario"], y=rows["Priority queue"],
+        marker=dict(color=[p.neutral] + [p.accent] * (len(rows) - 1), line=dict(color=p.surface, width=2)),
+        text=[f"{q:,}" + (f" · R {r:.0%}" if pd.notna(r) else "")
+              for q, r in zip(rows["Priority queue"], rows["Triage recall"])],
+        textposition="outside", textfont=dict(color=p.text_2, size=11),
+        hovertemplate="<b>%{x}</b><br>Priority queue: %{y:,}<extra></extra>"))
+    fig.update_layout(**plotly_layout(p, 280, bargap=0.45, showlegend=False))
+    fig.update_yaxes(title_text="Critical + High cases", range=[0, max(1, rows["Priority queue"].max()) * 1.25])
+    return fig

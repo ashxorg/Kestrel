@@ -160,7 +160,7 @@ h1, h2, h3, h4 {{ letter-spacing: -0.015em; }}
 .panel-sub {{ font-size: 0.78rem; color: var(--text-2); margin-bottom: 0.35rem; }}
 .callout {{
   border: 1px solid {p.accent}40; background: var(--accent-soft); border-left: 3px solid var(--accent);
-  border-radius: 10px; padding: 0.75rem 0.95rem; color: var(--text); font-size: 0.9rem; line-height: 1.5;
+  border-radius: 10px; padding: 0.75rem 0.95rem; color: var(--text); font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.75rem;
 }}
 .callout b {{ color: var(--text); }}
 .callout .kicker {{ font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent);

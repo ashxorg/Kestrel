@@ -159,9 +159,14 @@ class ScoredDataset:
 
 def score_dataframe(raw: pd.DataFrame, mapping: dict[str, str | None] | None = None,
                     rule_cfg: rules.RuleConfig = rules.RuleConfig(),
-                    triage_cfg: model.TriageConfig = model.TriageConfig()) -> ScoredDataset:
-    """Validate + score an arbitrary transaction table in memory (used for uploads)."""
-    validation = schema.validate_transactions(raw, mapping=mapping)
+                    triage_cfg: model.TriageConfig = model.TriageConfig(),
+                    auto_map: bool = True) -> ScoredDataset:
+    """Validate + score an arbitrary transaction table in memory (used for uploads).
+
+    Pass `auto_map=False` with a complete `mapping` when a user has reviewed the
+    column mapping, so a field they deliberately left unmapped stays unmapped.
+    """
+    validation = schema.validate_transactions(raw, mapping=mapping, auto_map=auto_map)
     ruled = rules.apply_rules(validation.df, rule_cfg, validate=False)
     scored, metrics = model.score_transactions(ruled, triage_cfg)
     return ScoredDataset(scored=scored, metrics=metrics, warnings=validation.warnings)

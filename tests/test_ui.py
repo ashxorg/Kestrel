@@ -96,3 +96,19 @@ class TestComponents:
             assert set(p.tiers) == set(theme.TIER_ORDER)
             assert "--" in theme.css(p)
         assert theme.palette("nonsense").mode == "dark"
+
+
+class TestPhase4Charts:
+    def test_threshold_tradeoff_and_scenarios(self, scored, pal):
+        from src import simulate as S
+        res = S.simulate(scored, S.Scenario())
+        fig = charts.threshold_tradeoff(S.threshold_curve(res.scored), pal, 65)
+        assert len(fig.data) == 3
+        rows = pd.DataFrame([res.row(), {**res.row(), "Scenario": "B", "Triage recall": None}])
+        assert charts.scenario_comparison(rows, pal).data
+
+    def test_top_accounts_bar(self, scored, pal):
+        from src.query_engine import run_query
+        res = run_query(scored, "top 10 accounts by velocity spikes")
+        fig = charts.top_accounts_bar(res.frame, "velocity_spikes", "Velocity spikes", pal)
+        assert list(fig.data[0].y)[-1] == res.frame.iloc[0]["account_id"]
