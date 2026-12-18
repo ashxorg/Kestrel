@@ -167,3 +167,21 @@ class TestExecution:
     def test_every_example_prompt_runs(self, scored, prompt):
         res = run_query(scored, prompt)
         assert res.summary and res.sql
+
+
+class TestPackAwareParsing:
+    def test_number_words(self):
+        assert parse_prompt("transfers over two million").conditions == [("amount", ">", 2_000_000.0)]
+        assert parse_prompt("payments above half a million").conditions == [("amount", ">", 500_000.0)]
+
+    def test_mobile_vocabulary(self):
+        from src.packs import MOBILE_MONEY
+        spec = parse_prompt("critical cash-outs to C1234567 where the recipient was not credited", MOBILE_MONEY)
+        assert spec.tiers == ["Critical"] and spec.categories == ["CASH_OUT"]
+        assert spec.rules == ["ledger_break"] and spec.accounts == ["C1234567"]
+        top = parse_prompt("top 5 recipients by mule fan-in", MOBILE_MONEY)
+        assert top.intent == "top_accounts" and top.top_n == 5 and top.rank_by == "mule"
+
+    def test_missing_columns_are_reported_not_fatal(self, scored):
+        res = run_query(scored.drop(columns=["country"]), "transactions in KY above $5k")
+        assert "no `country` column" in res.summary

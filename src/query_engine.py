@@ -81,6 +81,7 @@ COUNTRY_NAMES = {
     "uk": "GB", "united kingdom": "GB", "britain": "GB", "france": "FR", "mexico": "MX",
     "italy": "IT", "japan": "JP", "germany": "DE",
 }
+NO_MATCH_NOTE = "No filters recognised in the prompt: showing the highest-risk exceptions."
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 MAX_TOP_N, MAX_LIMIT = 1_000, 5_000
 
@@ -208,6 +209,18 @@ _OP_WORDS = {">": ">", ">=": ">=", "=>": ">=", "<": "<", "<=": "<=", "=<": "<=",
              "max of": "<=", "up to": "<=", "to": "<="}
 
 
+_WORD_NUMS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+              "nine": 9, "ten": 10, "twenty": 20, "fifty": 50, "a hundred": 100, "hundred": 100, "half a": 0.5,
+              "a": 1}
+_WORD_RE = re.compile(r"\b(" + "|".join(sorted(_WORD_NUMS, key=len, reverse=True)) + r")\s+(thousand|million)\b",
+                      re.I)
+
+
+def _words_to_digits(text: str) -> str:
+    """'two million' -> '2 million', 'half a million' -> '0.5 million' (so amount parsing sees them)."""
+    return _WORD_RE.sub(lambda m: f"{_WORD_NUMS[m.group(1).lower()]:g} {m.group(2)}", text)
+
+
 def _num(value: str, unit: str | None) -> float:
     n = float(value.replace(",", ""))
     unit = (unit or "").lower()
@@ -236,7 +249,7 @@ def _consume(pattern: str, text: str, flags: int = re.I) -> tuple[list[re.Match]
 def parse_prompt(prompt: str, pack: Pack = RETAIL) -> QuerySpec:
     """Deterministically parse an analyst prompt into a `QuerySpec`."""
     spec = QuerySpec()
-    text = " " + (prompt or "").strip() + " "
+    text = " " + _words_to_digits((prompt or "").strip()) + " "
     if not text.strip():
         spec.notes.append("Empty prompt: showing the highest-risk exceptions.")
         spec.exceptions_only = True
@@ -370,12 +383,17 @@ def parse_prompt(prompt: str, pack: Pack = RETAIL) -> QuerySpec:
     spec.conditions = list(dict.fromkeys(spec.conditions))
 
     if spec.intent == "filter" and not spec.has_filters() and spec.limit is None:
-        spec.notes.append("No filters recognised in the prompt: showing the highest-risk exceptions.")
+        spec.notes.append(NO_MATCH_NOTE)
         spec.exceptions_only = True
     for fld, op, val in spec.conditions:
         if fld in ("triage", "ml") and (val > 100 or val < 0):
             spec.notes.append(f"{fld} scores are bounded 0-100; '{op} {val:g}' is outside that range.")
     return spec
+
+
+def understood(spec: QuerySpec) -> bool:
+    """False when the parser fell back to its default view (it recognised nothing)."""
+    return NO_MATCH_NOTE not in spec.notes and not any(n.startswith("Empty prompt") for n in spec.notes)
 
 
 def _rank_metric(clause: str, pack: Pack = RETAIL) -> str:
