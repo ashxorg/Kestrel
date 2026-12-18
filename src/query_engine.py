@@ -1,0 +1,606 @@
+"""
+Natural-language investigation queries -> transparent DuckDB SQL.
+
+A deterministic, dependency-free parser turns analyst prompts such as
+
+    "show critical structuring above $9k"
+    "foreign accounts with triage > 80"
+    "top 10 accounts by velocity spikes"
+    "compare rules vs ML recall"
+
+into a typed `QuerySpec`, which is compiled to a SQL statement and executed by
+DuckDB against the scored transactions. The SQL shown to the user is *exactly*
+the statement that produced the result, so every answer is auditable.
+
+Safety: SQL is generated only from the typed spec. Numbers are emitted as floats,
+tiers / rules / channels come from closed vocabularies, and free-text identifiers
+(accounts, countries) must match a strict character whitelist.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+
+import duckdb
+import pandas as pd
+
+TIERS = ["Critical", "High", "Medium", "Low"]
+RULE_KEYS = {
+    "velocity": "rule_velocity_spike",
+    "amount_outlier": "rule_amount_outlier",
+    "structuring": "rule_structuring",
+}
+RULE_NAMES = {"velocity": "velocity spikes", "amount_outlier": "amount outliers",
+              "structuring": "structuring", "ml_only": "ML-only escalations",
+              "any_rule": "any rule hit"}
+CHANNELS = {"online": "Online", "mobile": "Mobile", "pos": "POS", "atm": "ATM",
+            "wire": "Wire", "branch": "Branch"}
+NUMERIC_FIELDS = {"amount": "amount", "triage": "triage_score", "ml": "ml_anomaly_score"}
+OPS = {">", ">=", "<", "<=", "="}
+LABELS = {"confirmed", "false_positive", "missed"}
+RANK_METRICS = {
+    "velocity": ("SUM(rule_velocity_spike)", "velocity spikes"),
+    "structuring": ("SUM(rule_structuring)", "structuring hits"),
+    "amount_outlier": ("SUM(rule_amount_outlier)", "amount outliers"),
+    "rule_hits": ("SUM(rule_count)", "rule hits"),
+    "exceptions": ("SUM(is_exception)", "exceptions"),
+    "priority": ("SUM(priority_flag)", "Critical/High cases"),
+    "triage": ("MAX(triage_score)", "peak triage score"),
+    "amount": ("SUM(amount)", "total amount"),
+}
+COUNTRY_NAMES = {
+    "cayman": "KY", "cayman islands": "KY", "panama": "PA", "malta": "MT", "cyprus": "CY",
+    "uae": "AE", "dubai": "AE", "united arab emirates": "AE", "hong kong": "HK", "belize": "BZ",
+    "seychelles": "SC", "canada": "CA", "united states": "US", "usa": "US", "america": "US",
+    "uk": "GB", "united kingdom": "GB", "britain": "GB", "france": "FR", "mexico": "MX",
+    "italy": "IT", "japan": "JP", "germany": "DE",
+}
+SAFE_ID = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+MAX_TOP_N, MAX_LIMIT = 1_000, 5_000
+
+EXAMPLE_PROMPTS = [
+    "show critical structuring above $9k",
+    "foreign accounts with triage > 80",
+    "top 10 accounts by velocity spikes",
+    "compare rules vs ML recall",
+    "ML-only escalations in KY or PA at night",
+    "false positives from the amount outlier rule",
+]
+
+
+@dataclass
+class QuerySpec:
+    """Typed, validated representation of an investigation prompt."""
+
+    intent: str = "filter"                      # filter | top_accounts | compare
+    tiers: list[str] = field(default_factory=list)
+    rules: list[str] = field(default_factory=list)
+    conditions: list[tuple[str, str, float]] = field(default_factory=list)
+    foreign: bool | None = None
+    countries: list[str] = field(default_factory=list)
+    channels: list[str] = field(default_factory=list)
+    accounts: list[str] = field(default_factory=list)
+    off_hours: bool | None = None
+    date_from: str | None = None
+    date_to: str | None = None
+    label: str | None = None
+    exceptions_only: bool = False
+    top_n: int | None = None
+    rank_by: str = "triage"
+    limit: int | None = None
+    notes: list[str] = field(default_factory=list)
+
+    def has_filters(self) -> bool:
+        return bool(self.tiers or self.rules or self.conditions or self.foreign is not None
+                    or self.countries or self.channels or self.accounts or self.off_hours
+                    or self.date_from or self.date_to or self.label or self.exceptions_only)
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["conditions"] = [list(c) for c in self.conditions]
+        return d
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "QuerySpec":
+        """Build a spec from untrusted input (e.g. an LLM), rejecting anything off-schema."""
+        if not isinstance(data, dict):
+            raise ValueError("Query spec must be a JSON object.")
+        unknown = set(data) - set(cls.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"Unknown query field(s): {sorted(unknown)}")
+        spec = cls()
+        if "intent" in data:
+            if data["intent"] not in {"filter", "top_accounts", "compare"}:
+                raise ValueError(f"Invalid intent {data['intent']!r}")
+            spec.intent = data["intent"]
+        spec.tiers = [t.title() for t in data.get("tiers", []) if str(t).title() in TIERS]
+        spec.rules = [r for r in data.get("rules", []) if r in RULE_NAMES]
+        for cond in data.get("conditions", []):
+            fld, op, val = cond
+            if fld not in NUMERIC_FIELDS or op not in OPS:
+                raise ValueError(f"Invalid condition {cond!r}")
+            spec.conditions.append((fld, op, float(val)))
+        for key in ("foreign", "off_hours"):
+            val = data.get(key)
+            if val is not None and not isinstance(val, bool):
+                raise ValueError(f"{key} must be true/false/null")
+            setattr(spec, key, val)
+        spec.countries = [c.upper() for c in data.get("countries", [])
+                          if re.fullmatch(r"[A-Za-z]{2,3}", str(c))]
+        spec.channels = [CHANNELS[c.lower()] for c in data.get("channels", [])
+                         if str(c).lower() in CHANNELS]
+        spec.accounts = [a for a in data.get("accounts", []) if SAFE_ID.match(str(a))]
+        for key in ("date_from", "date_to"):
+            val = data.get(key)
+            if val is not None:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(val)):
+                    raise ValueError(f"{key} must be YYYY-MM-DD")
+                setattr(spec, key, str(val))
+        label = data.get("label")
+        if label is not None and label not in LABELS:
+            raise ValueError(f"Invalid label {label!r}")
+        spec.label = label
+        spec.exceptions_only = bool(data.get("exceptions_only", False))
+        if data.get("top_n") is not None:
+            spec.top_n = max(1, min(int(data["top_n"]), MAX_TOP_N))
+        if data.get("rank_by") is not None:
+            if data["rank_by"] not in RANK_METRICS:
+                raise ValueError(f"Invalid rank_by {data['rank_by']!r}")
+            spec.rank_by = data["rank_by"]
+        if data.get("limit") is not None:
+            spec.limit = max(1, min(int(data["limit"]), MAX_LIMIT))
+        return spec
+
+
+# --------------------------------------------------------------------------- #
+# Parsing
+# --------------------------------------------------------------------------- #
+_NUM = r"\$?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|m|thousand|million|mm)?\b"
+_GT = r"(?:>=|>|=>|above|over|greater than|more than|exceeding|exceeds|at least|min(?:imum)?(?: of)?|from)"
+_LT = r"(?:<=|<|=<|below|under|less than|at most|max(?:imum)?(?: of)?|up to|to)"
+_OP_WORDS = {">": ">", ">=": ">=", "=>": ">=", "<": "<", "<=": "<=", "=<": "<=",
+             "at least": ">=", "minimum": ">=", "minimum of": ">=", "min": ">=", "min of": ">=",
+             "from": ">=", "at most": "<=", "maximum": "<=", "maximum of": "<=", "max": "<=",
+             "max of": "<=", "up to": "<=", "to": "<="}
+
+
+def _num(value: str, unit: str | None) -> float:
+    n = float(value.replace(",", ""))
+    unit = (unit or "").lower()
+    if unit in ("k", "thousand"):
+        n *= 1_000
+    elif unit in ("m", "mm", "million"):
+        n *= 1_000_000
+    return n
+
+
+def _op(word: str) -> str:
+    w = word.strip().lower()
+    if w in _OP_WORDS:
+        return _OP_WORDS[w]
+    return ">" if re.match(_GT, w) else "<"
+
+
+def _consume(pattern: str, text: str, flags: int = re.I) -> tuple[list[re.Match], str]:
+    """Find all matches and blank them out so later patterns cannot re-read them."""
+    matches = list(re.finditer(pattern, text, flags))
+    for m in reversed(matches):
+        text = text[:m.start()] + " " * (m.end() - m.start()) + text[m.end():]
+    return matches, text
+
+
+def _normalise_account(token: str) -> str:
+    m = re.fullmatch(r"acc[-_ ]?(\d+)", token, re.I)
+    if m:
+        digits = m.group(1)
+        return "ACC" + (digits.zfill(5) if len(digits) < 5 else digits)
+    return token
+
+
+def parse_prompt(prompt: str) -> QuerySpec:
+    """Deterministically parse an analyst prompt into a `QuerySpec`."""
+    spec = QuerySpec()
+    text = " " + (prompt or "").strip() + " "
+    if not text.strip():
+        spec.notes.append("Empty prompt: showing the highest-risk exceptions.")
+        spec.exceptions_only = True
+        return spec
+    low = text.lower()
+
+    # --- intent: compare -----------------------------------------------------
+    if re.search(r"\b(compare|comparison|versus|vs\.?|benchmark)\b", low) or (
+            re.search(r"\b(precision|recall|f1)\b", low)
+            and re.search(r"\b(rules?|ml|model|isolation|triage)\b", low)):
+        spec.intent = "compare"
+
+    # --- identifiers first (they contain digits) ------------------------------
+    matches, text = _consume(r"\b(acc[-_ ]?\d{1,8})\b", text)
+    spec.accounts += [_normalise_account(m.group(1)) for m in matches]
+    matches, text = _consume(r"\baccount(?:_id)?\s*(?:id\s*)?[:#=]?\s*([A-Za-z0-9_.\-]*\d[A-Za-z0-9_.\-]*)\b", text)
+    spec.accounts += [m.group(1) for m in matches if SAFE_ID.match(m.group(1))]
+
+    # --- dates ----------------------------------------------------------------
+    d = r"(\d{4}-\d{2}-\d{2})"
+    matches, text = _consume(rf"\bbetween\s+{d}\s+and\s+{d}\b", text)
+    for m in matches:
+        spec.date_from, spec.date_to = sorted([m.group(1), m.group(2)])
+    matches, text = _consume(rf"\b(on|after|since|from|before|until|to)\s+{d}\b", text)
+    for m in matches:
+        word, date = m.group(1).lower(), m.group(2)
+        if word == "on":
+            spec.date_from = spec.date_to = date
+        elif word in ("after", "since", "from"):
+            spec.date_from = date
+        else:
+            spec.date_to = date
+    matches, text = _consume(rf"\b{d}\b", text)
+    for m in matches:
+        spec.date_from = spec.date_to = m.group(1)
+
+    # --- top N ------------------------------------------------------------------
+    matches, text = _consume(
+        r"\b(?:top|worst|riskiest|highest[- ]risk)\s+(\d{1,4})?\s*(accounts?|customers?|clients?)"
+        r"(?:\s+(?:by|with|ranked by|for)\s+(?:the\s+)?(?:most\s+)?([a-z\- ]+?))?(?=$|[,.;]|\s+(?:in|with|above|over|below|under|where|and|that)\b|\s*$)",
+        text)
+    for m in matches:
+        spec.intent = "top_accounts"
+        spec.top_n = max(1, min(int(m.group(1) or 10), MAX_TOP_N))
+        spec.rank_by = _rank_metric(m.group(3) or "")
+    matches, text = _consume(r"\b(?:top|first|latest)\s+(\d{1,4})\s*(transactions?|txns?|cases?|exceptions?|alerts?|rows?)?", text)
+    for m in matches:
+        spec.limit = max(1, min(int(m.group(1)), MAX_LIMIT))
+    if spec.intent == "filter" and re.search(r"\b(top|riskiest|worst)\s+(accounts?|customers?)\b", low):
+        spec.intent, spec.top_n = "top_accounts", spec.top_n or 10
+
+    # --- numeric conditions: triage / ML score before plain amounts -------------
+    for key, field_pat in (("triage", r"(?:triage(?:\s+score)?|risk\s+score|priority\s+score)"),
+                           ("ml", r"(?:ml(?:\s+anomaly)?(?:\s+score)?|anomaly\s+score|model\s+score|isolation\s+forest\s+score)")):
+        matches, text = _consume(rf"\b{field_pat}\s*(?:is\s+)?(?:between\s+)(\d+(?:\.\d+)?)\s*(?:and|-|to)\s*(\d+(?:\.\d+)?)", text)
+        for m in matches:
+            lo, hi = sorted([float(m.group(1)), float(m.group(2))])
+            spec.conditions += [(key, ">=", lo), (key, "<=", hi)]
+        matches, text = _consume(rf"\b{field_pat}\s*(?:is\s+|of\s+)?({_GT}|{_LT})\s*(\d+(?:\.\d+)?)", text)
+        for m in matches:
+            spec.conditions.append((key, _op(m.group(1)), float(m.group(2))))
+        matches, text = _consume(rf"({_GT}|{_LT})\s*(\d+(?:\.\d+)?)\s*{field_pat}", text)
+        for m in matches:
+            spec.conditions.append((key, _op(m.group(1)), float(m.group(2))))
+
+    matches, text = _consume(rf"\bbetween\s+{_NUM}\s*(?:and|-|to)\s*{_NUM}", text)
+    for m in matches:
+        lo, hi = sorted([_num(m.group(1), m.group(2)), _num(m.group(3), m.group(4))])
+        spec.conditions += [("amount", ">=", lo), ("amount", "<=", hi)]
+    matches, text = _consume(rf"(?<![a-z])({_GT}|{_LT})\s*{_NUM}", text)
+    for m in matches:
+        spec.conditions.append(("amount", _op(m.group(1)), _num(m.group(2), m.group(3))))
+
+    low = text.lower()
+
+    # --- risk tiers ---------------------------------------------------------------
+    if re.search(r"\bpriority\s+(queue|cases?)\b|\bhigh[- ]priority\b", low):
+        spec.tiers += ["Critical", "High"]
+        low = re.sub(r"\bhigh[- ]priority\b", " ", low)
+    for tier in TIERS:
+        if re.search(rf"\b{tier.lower()}(?:[- ]risk|[- ]tier)?\b", low):
+            spec.tiers.append(tier)
+
+    # --- controls -------------------------------------------------------------------
+    rank_words = {"velocity": r"velocit|rapid|burst", "structuring": r"structur|smurf|split",
+                  "amount_outlier": r"outlier|large amount|unusual amount|big amount"}
+    if re.search(r"\b(ml[- ]only|model[- ]only|no rules?|missed by (?:the )?rules|ml escalat\w*)", low):
+        spec.rules.append("ml_only")
+    for key, pat in rank_words.items():
+        if re.search(rf"\b(?:{pat})", low) and not (spec.intent == "top_accounts" and spec.rank_by == key):
+            spec.rules.append(key)
+    if re.search(r"\b(any rule|rule hits?|flagged by (?:the )?rules|rule[- ]flagged)\b", low):
+        spec.rules.append("any_rule")
+
+    # --- geography, channel, timing -----------------------------------------------------
+    if re.search(r"\b(foreign|international|cross[- ]border|overseas|offshore|abroad)\b", low):
+        spec.foreign = True
+    elif re.search(r"\b(domestic|local|onshore)\b", low):
+        spec.foreign = False
+    for m in re.finditer(r"\b(?:in|from|country|countries|to|or|and|,)\s*([A-Z]{2})\b", text):
+        code = m.group(1)
+        if code not in {"OR", "IN", "ML", "VS", "TO", "AN", "BY", "ON"} and code not in spec.countries:
+            spec.countries.append(code)
+    for name, code in COUNTRY_NAMES.items():
+        if re.search(rf"\b{name}\b", low) and code not in spec.countries:
+            spec.countries.append(code)
+    for word, chan in CHANNELS.items():
+        if re.search(rf"\b{word}\b", low) and chan not in spec.channels:
+            spec.channels.append(chan)
+    if re.search(r"\b(night|overnight|off[- ]hours?|after[- ]hours|late[- ]night|midnight|early morning)\b", low):
+        spec.off_hours = True
+
+    # --- ground-truth views ------------------------------------------------------------------
+    if re.search(r"\bfalse[- ]positives?\b", low):
+        spec.label = "false_positive"
+    elif re.search(r"\b(missed|false[- ]negatives?|slipped through)\b", low):
+        spec.label = "missed"
+    elif re.search(r"\b(confirmed|true positives?|actual (?:fraud|anomal\w*)|real (?:fraud|anomal\w*))\b", low):
+        spec.label = "confirmed"
+
+    if re.search(r"\b(exceptions?|alerts?|flagged|queue|cases?)\b", low) and not spec.label:
+        spec.exceptions_only = True
+
+    # De-duplicate while preserving order.
+    spec.tiers = list(dict.fromkeys(spec.tiers))
+    spec.rules = list(dict.fromkeys(spec.rules))
+    spec.accounts = list(dict.fromkeys(spec.accounts))
+    spec.conditions = list(dict.fromkeys(spec.conditions))
+
+    if spec.intent == "filter" and not spec.has_filters() and spec.limit is None:
+        spec.notes.append("No filters recognised in the prompt: showing the highest-risk exceptions.")
+        spec.exceptions_only = True
+    for fld, op, val in spec.conditions:
+        if fld in ("triage", "ml") and (val > 100 or val < 0):
+            spec.notes.append(f"{fld} scores are bounded 0-100; '{op} {val:g}' is outside that range.")
+    return spec
+
+
+def _rank_metric(clause: str) -> str:
+    c = clause.lower()
+    for key, pat in (("velocity", r"velocit|rapid|burst|spike"), ("structuring", r"structur|smurf|split"),
+                     ("amount_outlier", r"outlier"), ("rule_hits", r"rule"),
+                     ("priority", r"priority|critical"), ("exceptions", r"exception|alert|flag"),
+                     ("amount", r"amount|value|volume|spend|dollar"), ("triage", r"triage|risk|score")):
+        if re.search(pat, c):
+            return key
+    return "triage"
+
+
+# --------------------------------------------------------------------------- #
+# SQL generation
+# --------------------------------------------------------------------------- #
+def _lit(value: str) -> str:
+    if not SAFE_ID.match(value):
+        raise ValueError(f"Unsafe identifier {value!r}")
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _where(spec: QuerySpec, has_labels: bool) -> list[str]:
+    w: list[str] = []
+    if spec.tiers:
+        w.append("risk_tier IN (" + ", ".join(_lit(t) for t in spec.tiers) + ")")
+    rule_terms = []
+    for r in spec.rules:
+        if r in RULE_KEYS:
+            rule_terms.append(f"{RULE_KEYS[r]} = 1")
+        elif r == "ml_only":
+            rule_terms.append("(rule_flag = 0 AND ml_flag = 1)")
+        elif r == "any_rule":
+            rule_terms.append("rule_flag = 1")
+    if rule_terms:
+        w.append("(" + " OR ".join(rule_terms) + ")" if len(rule_terms) > 1 else rule_terms[0])
+    for fld, op, val in spec.conditions:
+        w.append(f"{NUMERIC_FIELDS[fld]} {op} {float(val):g}")
+    if spec.foreign is not None:
+        w.append(f"is_foreign = {int(spec.foreign)}")
+    if spec.countries:
+        w.append("country IN (" + ", ".join(_lit(c) for c in spec.countries) + ")")
+    if spec.channels:
+        w.append("channel IN (" + ", ".join(_lit(c) for c in spec.channels) + ")")
+    if spec.accounts:
+        w.append("account_id IN (" + ", ".join(_lit(a) for a in spec.accounts) + ")")
+    if spec.off_hours:
+        w.append("hour(timestamp) < 6")
+    if spec.date_from:
+        w.append(f"CAST(timestamp AS DATE) >= DATE '{spec.date_from}'")
+    if spec.date_to:
+        w.append(f"CAST(timestamp AS DATE) <= DATE '{spec.date_to}'")
+    if spec.label and has_labels:
+        w.append({
+            "confirmed": "ground_truth_anomaly = 1",
+            "false_positive": "ground_truth_anomaly = 0 AND (rule_flag = 1 OR priority_flag = 1)",
+            "missed": "ground_truth_anomaly = 1 AND priority_flag = 0",
+        }[spec.label])
+    if spec.exceptions_only:
+        w.append("is_exception = 1")
+    return w
+
+
+def to_sql(spec: QuerySpec, has_labels: bool = True, table: str = "scored") -> str:
+    """Compile a spec to the exact DuckDB statement that will be executed."""
+    where = _where(spec, has_labels)
+    where_sql = ("\nWHERE " + "\n  AND ".join(where)) if where else ""
+
+    if spec.intent == "compare":
+        def block(name: str, flag: str) -> str:
+            if not has_labels:
+                return f"SELECT '{name}' AS approach, SUM({flag}) AS flagged FROM {table}{where_sql}"
+            return (f"SELECT '{name}' AS approach,\n"
+                    f"       SUM({flag}) AS flagged,\n"
+                    f"       SUM({flag} * ground_truth_anomaly) AS true_positives,\n"
+                    f"       ROUND(SUM({flag} * ground_truth_anomaly) / NULLIF(SUM({flag}), 0), 3) AS precision,\n"
+                    f"       ROUND(SUM({flag} * ground_truth_anomaly) / NULLIF(SUM(ground_truth_anomaly), 0), 3) AS recall\n"
+                    f"FROM {table}{where_sql}")
+        return "\nUNION ALL\n".join([block("Static SQL Rules", "rule_flag"),
+                                     block("Isolation Forest", "ml_flag"),
+                                     block("Combined Triage", "priority_flag")])
+
+    if spec.intent == "top_accounts":
+        metric_sql, _ = RANK_METRICS[spec.rank_by]
+        return (
+            "SELECT account_id,\n"
+            "       COUNT(*)                  AS transactions,\n"
+            "       SUM(rule_velocity_spike)  AS velocity_spikes,\n"
+            "       SUM(rule_structuring)     AS structuring_hits,\n"
+            "       SUM(rule_amount_outlier)  AS amount_outliers,\n"
+            "       SUM(is_exception)         AS exceptions,\n"
+            "       SUM(priority_flag)        AS priority_cases,\n"
+            "       MAX(triage_score)         AS max_triage,\n"
+            "       ROUND(SUM(amount), 2)     AS total_amount\n"
+            f"FROM {table}{where_sql}\n"
+            "GROUP BY account_id\n"
+            f"HAVING {metric_sql} > 0\n"
+            f"ORDER BY {metric_sql} DESC, max_triage DESC, account_id\n"
+            f"LIMIT {int(spec.top_n or 10)}"
+        )
+
+    limit = f"\nLIMIT {int(spec.limit)}" if spec.limit else ""
+    return f"SELECT *\nFROM {table}{where_sql}\nORDER BY triage_score DESC, txn_id{limit}"
+
+
+# --------------------------------------------------------------------------- #
+# Execution and executive summary
+# --------------------------------------------------------------------------- #
+@dataclass
+class QueryResult:
+    spec: QuerySpec
+    sql: str
+    frame: pd.DataFrame
+    kind: str
+    summary: str
+    matched_txn_ids: list[str] = field(default_factory=list)
+
+
+def run_query(df: pd.DataFrame, spec: QuerySpec | str) -> QueryResult:
+    """Execute a prompt or spec against a scored DataFrame with DuckDB."""
+    if isinstance(spec, str):
+        spec = parse_prompt(spec)
+    has_labels = "ground_truth_anomaly" in df.columns
+    if spec.label and not has_labels:
+        spec.notes.append("Ground-truth filters ignored: this dataset has no labels.")
+    sql = to_sql(spec, has_labels)
+    with duckdb.connect(database=":memory:") as con:
+        con.register("scored", df)
+        frame = con.execute(sql).df()
+
+    if spec.intent == "compare":
+        summary = _summarise_compare(frame, has_labels)
+        ids: list[str] = []
+    elif spec.intent == "top_accounts":
+        summary = _summarise_accounts(frame, spec, df)
+        ids = []
+    else:
+        summary = _summarise_filter(frame, spec, df)
+        ids = frame["txn_id"].astype(str).tolist() if "txn_id" in frame else []
+    if spec.notes:
+        summary = summary + " " + " ".join(dict.fromkeys(spec.notes))
+    return QueryResult(spec=spec, sql=sql, frame=frame, kind=spec.intent, summary=summary,
+                       matched_txn_ids=ids)
+
+
+def _missing_accounts(spec: QuerySpec, df: pd.DataFrame) -> list[str]:
+    if not spec.accounts:
+        return []
+    known = set(df["account_id"].astype(str))
+    return [a for a in spec.accounts if a not in known]
+
+
+def _summarise_filter(frame: pd.DataFrame, spec: QuerySpec, df: pd.DataFrame) -> str:
+    n, total = len(frame), len(df)
+    if n == 0:
+        msg = "No transactions match this investigation."
+        missing = _missing_accounts(spec, df)
+        if missing:
+            msg += f" Account(s) not found in this dataset: {', '.join(missing)}."
+        else:
+            msg += " " + (_relaxation_hint(spec, df) or "Try relaxing a threshold or removing a filter.")
+        return msg
+    priority = int(frame["risk_tier"].isin(["Critical", "High"]).sum())
+    top = frame.iloc[0]
+    parts = [
+        f"{n:,} transactions match ({n / total:.2%} of the population), totalling "
+        f"${frame['amount'].sum():,.0f} across {frame['account_id'].nunique():,} accounts.",
+        f"{priority:,} ({priority / n:.0%}) sit in the Critical/High priority queue.",
+    ]
+    if "ground_truth_anomaly" in frame.columns:
+        conf = int(frame["ground_truth_anomaly"].sum())
+        parts.append(f"Ground truth confirms {conf:,} anomalies ({conf / n:.0%} hit rate).")
+    parts.append(f"Highest risk: {top['txn_id']} on {top['account_id']} "
+                 f"(${top['amount']:,.2f}, triage {top['triage_score']:.0f}, {top['risk_tier']}).")
+    if spec.limit and n == spec.limit:
+        parts.append(f"Showing the top {spec.limit:,} by triage score.")
+    return " ".join(parts)
+
+
+def _relaxation_hint(spec: QuerySpec, df: pd.DataFrame) -> str | None:
+    """For an empty result, report the closest achievable value of each numeric filter."""
+    names = {"amount": "amount", "triage": "triage score", "ml": "ML score"}
+    has_labels = "ground_truth_anomaly" in df.columns
+    for i, (fld, op, val) in enumerate(spec.conditions):
+        relaxed = QuerySpec(**{**spec.__dict__, "conditions": spec.conditions[:i] + spec.conditions[i + 1:],
+                               "notes": [], "limit": None})
+        with duckdb.connect(database=":memory:") as con:
+            con.register("scored", df)
+            rows = con.execute(to_sql(relaxed, has_labels)).df()
+        if rows.empty:
+            continue
+        col = NUMERIC_FIELDS[fld]
+        best = rows[col].max() if op in (">", ">=") else rows[col].min()
+        shown = f"${best:,.2f}" if fld == "amount" else f"{best:.0f}"
+        bound = "highest" if op in (">", ">=") else "lowest"
+        return (f"Without the '{names[fld]} {op} {val:g}' filter, {len(rows):,} transactions match "
+                f"and the {bound} {names[fld]} among them is {shown}.")
+    return None
+
+
+def _summarise_accounts(frame: pd.DataFrame, spec: QuerySpec, df: pd.DataFrame) -> str:
+    _, label = RANK_METRICS[spec.rank_by]
+    if frame.empty:
+        missing = _missing_accounts(spec, df)
+        extra = f" Account(s) not found: {', '.join(missing)}." if missing else ""
+        return f"No accounts have any {label} under these filters.{extra}"
+    lead = frame.iloc[0]
+    metric_col = {"velocity": "velocity_spikes", "structuring": "structuring_hits",
+                  "amount_outlier": "amount_outliers", "exceptions": "exceptions",
+                  "priority": "priority_cases", "triage": "max_triage",
+                  "amount": "total_amount"}.get(spec.rank_by)
+    lead_val = f" ({lead[metric_col]:,.0f} {label})" if metric_col else ""
+    return (f"Top {len(frame):,} account(s) ranked by {label}. {lead['account_id']} leads{lead_val} "
+            f"with {int(lead['priority_cases']):,} Critical/High cases and peak triage "
+            f"{lead['max_triage']:.0f}. Together these accounts hold "
+            f"{int(frame['priority_cases'].sum()):,} priority cases.")
+
+
+def _summarise_compare(frame: pd.DataFrame, has_labels: bool) -> str:
+    rows = {r["approach"]: r for _, r in frame.iterrows()}
+    rules, ml, tri = (rows.get(k) for k in ("Static SQL Rules", "Isolation Forest", "Combined Triage"))
+    if not has_labels:
+        return (f"Without ground-truth labels only queue sizes compare: rules flag "
+                f"{int(rules['flagged'] or 0):,}, Isolation Forest {int(ml['flagged'] or 0):,}, "
+                f"combined triage prioritises {int(tri['flagged'] or 0):,}.")
+
+    def f(v):
+        return "n/a" if pd.isna(v) else f"{v:.0%}"
+
+    return (f"Recall - rules {f(rules['recall'])}, Isolation Forest {f(ml['recall'])}, "
+            f"combined triage {f(tri['recall'])}. Precision - rules {f(rules['precision'])}, "
+            f"Isolation Forest {f(ml['precision'])}, combined triage {f(tri['precision'])}. "
+            f"Combined triage reviews {int(tri['flagged'] or 0):,} cases vs "
+            f"{int(rules['flagged'] or 0):,} rule alerts.")
+
+
+def describe_spec(spec: QuerySpec) -> list[str]:
+    """Human-readable filter chips for the UI."""
+    chips = []
+    if spec.intent == "compare":
+        chips.append("Intent: compare approaches")
+    if spec.intent == "top_accounts":
+        chips.append(f"Top {spec.top_n} accounts by {RANK_METRICS[spec.rank_by][1]}")
+    chips += [f"Tier: {t}" for t in spec.tiers]
+    chips += [f"Control: {RULE_NAMES[r]}" for r in spec.rules]
+    names = {"amount": "Amount", "triage": "Triage", "ml": "ML score"}
+    for fld, op, val in spec.conditions:
+        shown = f"${val:,.0f}" if fld == "amount" else f"{val:g}"
+        chips.append(f"{names[fld]} {op} {shown}")
+    if spec.foreign is not None:
+        chips.append("Foreign only" if spec.foreign else "Domestic only")
+    chips += [f"Country: {c}" for c in spec.countries]
+    chips += [f"Channel: {c}" for c in spec.channels]
+    chips += [f"Account: {a}" for a in spec.accounts]
+    if spec.off_hours:
+        chips.append("Off-hours (00:00-05:59)")
+    if spec.date_from or spec.date_to:
+        chips.append(f"Dates: {spec.date_from or '...'} to {spec.date_to or '...'}")
+    if spec.label:
+        chips.append({"confirmed": "Confirmed anomalies", "false_positive": "False positives",
+                      "missed": "Missed by triage"}[spec.label])
+    if spec.exceptions_only:
+        chips.append("Exceptions only")
+    if spec.limit:
+        chips.append(f"Limit {spec.limit}")
+    return chips

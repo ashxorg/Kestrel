@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src import generate_data, model, rules
+from src import generate_data, model, rules, schema
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 TRANSACTIONS = DATA_DIR / "transactions.parquet"
@@ -148,6 +148,23 @@ def run(skip_generate: bool = False, verbose: bool = True,
               f"-> {arts.scored.name}, {arts.metrics.name}")
         print_summary(metrics, scored, time.perf_counter() - t0, arts)
     return scored, metrics
+
+
+@dataclass
+class ScoredDataset:
+    scored: pd.DataFrame
+    metrics: dict
+    warnings: list[str]
+
+
+def score_dataframe(raw: pd.DataFrame, mapping: dict[str, str | None] | None = None,
+                    rule_cfg: rules.RuleConfig = rules.RuleConfig(),
+                    triage_cfg: model.TriageConfig = model.TriageConfig()) -> ScoredDataset:
+    """Validate + score an arbitrary transaction table in memory (used for uploads)."""
+    validation = schema.validate_transactions(raw, mapping=mapping)
+    ruled = rules.apply_rules(validation.df, rule_cfg, validate=False)
+    scored, metrics = model.score_transactions(ruled, triage_cfg)
+    return ScoredDataset(scored=scored, metrics=metrics, warnings=validation.warnings)
 
 
 def main(argv: list[str] | None = None) -> None:

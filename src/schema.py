@@ -113,7 +113,9 @@ def _parse_timestamps(series: pd.Series) -> pd.Series:
         unit = "s" if mag < 1e11 else "ms" if mag < 1e14 else "us" if mag < 1e17 else "ns"
         ts = pd.to_datetime(series, unit=unit, errors="coerce")
     else:
-        ts = pd.to_datetime(series.astype("string"), errors="coerce", format="mixed")
+        # utc=True lets naive and offset-bearing strings ("...Z", "+05:00") coexist;
+        # naive values are read as UTC so their wall-clock time is preserved below.
+        ts = pd.to_datetime(series.astype("string"), errors="coerce", format="mixed", utc=True)
     if getattr(ts.dt, "tz", None) is not None:
         ts = ts.dt.tz_convert("UTC").dt.tz_localize(None)
     return ts.astype("datetime64[us]")
@@ -227,6 +229,34 @@ def validate_transactions(raw: pd.DataFrame,
     if has_labels:
         out["anomaly_type"] = out["anomaly_type"].astype(str)
     return ValidationResult(df=out, warnings=warnings, has_labels=has_labels, dropped_rows=n_bad)
+
+
+MAX_UPLOAD_ROWS = 1_000_000
+
+
+def read_table(data: bytes, filename: str) -> pd.DataFrame:
+    """Parse an uploaded CSV / TSV / Parquet file into a DataFrame (no validation yet)."""
+    import io
+
+    name = (filename or "").lower()
+    if not data:
+        raise SchemaError("The uploaded file is empty.")
+    try:
+        if name.endswith((".parquet", ".pq")):
+            df = pd.read_parquet(io.BytesIO(data))
+        elif name.endswith((".csv", ".txt", ".tsv")):
+            df = pd.read_csv(io.BytesIO(data), sep=None, engine="python", nrows=MAX_UPLOAD_ROWS + 1)
+        else:
+            raise SchemaError("Unsupported file type: upload a .csv, .tsv or .parquet file.")
+    except SchemaError:
+        raise
+    except Exception as exc:  # parser errors become friendly validation errors
+        raise SchemaError(f"Could not parse '{filename}': {exc}") from exc
+    if len(df) > MAX_UPLOAD_ROWS:
+        raise SchemaError(f"File has more than {MAX_UPLOAD_ROWS:,} rows; please sample it first.")
+    if df.empty or len(df.columns) == 0:
+        raise SchemaError("The uploaded file contains no rows.")
+    return df
 
 
 def has_ground_truth(df: pd.DataFrame) -> bool:

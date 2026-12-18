@@ -17,62 +17,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src import generate_data, model, pipeline, rules
+from src import generate_data, model, rules
+from tests.helpers import make_txns as _txns
 
 EXPECTED_COLUMNS = [
     "txn_id", "account_id", "timestamp", "amount", "merchant_category", "country",
     "channel", "is_foreign", "ground_truth_anomaly", "anomaly_type",
 ]
-
-
-# --------------------------------------------------------------------------- #
-# Fixtures
-# --------------------------------------------------------------------------- #
-@pytest.fixture(scope="session")
-def pipeline_run(tmp_path_factory):
-    """Run the full pipeline once, writing every artefact into a temp directory."""
-    out = tmp_path_factory.mktemp("data")
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(pipeline, "TRANSACTIONS", out / "transactions.parquet")
-        mp.setattr(pipeline, "RULED", out / "transactions_ruled.parquet")
-        mp.setattr(model, "SCORED_OUT", out / "scored_transactions.parquet")
-        mp.setattr(model, "METRICS_OUT", out / "metrics.json")
-        scored, metrics = pipeline.run(skip_generate=False, verbose=False)
-    return {"dir": out, "scored": scored, "metrics": metrics}
-
-
-@pytest.fixture(scope="session")
-def transactions(pipeline_run):
-    return pd.read_parquet(pipeline_run["dir"] / "transactions.parquet")
-
-
-@pytest.fixture(scope="session")
-def ruled(pipeline_run):
-    return pd.read_parquet(pipeline_run["dir"] / "transactions_ruled.parquet")
-
-
-@pytest.fixture(scope="session")
-def scored(pipeline_run):
-    return pipeline_run["scored"]
-
-
-@pytest.fixture(scope="session")
-def metrics(pipeline_run):
-    return pipeline_run["metrics"]
-
-
-def _txns(rows: list[tuple[str, str, float]]) -> pd.DataFrame:
-    """Build a minimal transaction frame from (account_id, timestamp, amount) tuples."""
-    df = pd.DataFrame(rows, columns=["account_id", "timestamp", "amount"])
-    df["timestamp"] = pd.to_datetime(df["timestamp"])
-    df.insert(0, "txn_id", [f"T{i:04d}" for i in range(len(df))])
-    df["merchant_category"] = "Retail"
-    df["country"] = "CA"
-    df["channel"] = "POS"
-    df["is_foreign"] = 0
-    df["ground_truth_anomaly"] = 0
-    df["anomaly_type"] = "none"
-    return df
 
 
 def _flags(df: pd.DataFrame, col: str) -> list[int]:
@@ -296,3 +247,136 @@ class TestOutputs:
         q = metrics["queue"]
         expected = (q["static_rules_queue"] - q["triage_priority_queue"]) * q["minutes_per_case"] / 60
         assert q["analyst_hours_saved"] == pytest.approx(expected, abs=0.01)
+
+
+# --------------------------------------------------------------------------- #
+# 6. Hardening regressions (bugs fixed in the pipeline audit)
+# --------------------------------------------------------------------------- #
+class TestHardeningRegressions:
+    def test_subsecond_timestamps_use_exact_window_edges(self):
+        # Span of 599.9s is "within 10 minutes"; 600.2s is not. A rounding epoch
+        # cast (CAST(epoch(ts) AS BIGINT)) gets one of these wrong.
+        inside = _txns([("A", "2026-11-05 10:00:00.0", 5), ("A", "2026-11-05 10:03:00", 5),
+                        ("A", "2026-11-05 10:06:00", 5), ("A", "2026-11-05 10:09:59.9", 5)])
+        outside = _txns([("A", "2026-11-05 10:00:00.4", 5), ("A", "2026-11-05 10:03:00", 5),
+                         ("A", "2026-11-05 10:06:00", 5), ("A", "2026-11-05 10:10:00.6", 5)])
+        assert _flags(inside, "rule_velocity_spike") == [1, 1, 1, 1]
+        assert _flags(outside, "rule_velocity_spike") == [0, 0, 0, 0]
+
+    def test_structuring_band_is_half_open(self):
+        df = _txns([("A", "2026-11-05 10:00", 9_999.995), ("A", "2026-11-05 11:00", 9_000.0),
+                    ("A", "2026-11-05 12:00", 9_500.0), ("A", "2026-11-05 13:00", 10_000.0)])
+        assert _flags(df, "rule_structuring") == [1, 1, 1, 0]
+
+    def test_duplicate_txn_ids_do_not_fan_out_joins(self):
+        df = _txns([("A", f"2026-11-05 10:0{m}:00", 20.0) for m in range(4)])
+        df["txn_id"] = "DUP"
+        out = rules.apply_rules(df)
+        assert len(out) == 4 and out["txn_id"].is_unique
+
+    def test_string_and_timezone_timestamps_are_accepted(self):
+        df = _txns([("A", f"2026-11-05 10:0{m}:00", 20.0) for m in range(4)])
+        as_text = df.assign(timestamp=df["timestamp"].dt.strftime("%Y-%m-%dT%H:%M:%S"))
+        as_tz = df.assign(timestamp=df["timestamp"].dt.tz_localize("UTC"))
+        assert rules.apply_rules(as_text)["rule_velocity_spike"].sum() == 4
+        assert rules.apply_rules(as_tz)["rule_velocity_spike"].sum() == 4
+
+    def test_zero_baseline_does_not_crash_rationale(self):
+        df = _txns([("A", f"2026-11-0{d} 12:00", 0.0) for d in range(1, 7)]
+                   + [("A", "2026-11-08 12:00", 50.0)])
+        scored, _ = model.score_transactions(rules.apply_rules(df))
+        last = scored.iloc[-1]
+        assert last["rule_amount_outlier"] == 1
+        assert last["rule_severity"] == 90  # +Inf ratio caps at max amount severity
+        assert "$0.00 30-day account average" in last["audit_reason"]
+
+    def test_normalize_scores_is_nan_safe(self):
+        out = model.normalize_scores(np.array([1.0, np.nan, np.inf, 3.0, -np.inf]))
+        assert np.isfinite(out).all() and out.min() >= 0 and out.max() <= 100
+        assert out[0] == 0 and out[3] == 100
+
+    def test_ml_flag_rethreshold_matches_fitted_model(self, scored):
+        flags = model.ml_flag_from_raw(scored["ml_raw_score"].to_numpy(), 0.025)
+        assert (flags == scored["ml_flag"].to_numpy()).all()
+
+    def test_unlabelled_data_scores_without_metrics_errors(self):
+        df = _txns([("A", f"2026-11-0{d} 12:00", 100.0 + d) for d in range(1, 9)]
+                   + [("B", f"2026-11-0{d} 13:00", 40.0) for d in range(1, 9)])
+        df = df.drop(columns=["ground_truth_anomaly", "anomaly_type"])
+        scored, m = model.score_transactions(rules.apply_rules(df))
+        assert m["has_labels"] is False
+        assert all(r["precision"] is None for r in m["comparison"])
+        assert scored["triage_score"].between(0, 100).all()
+
+    @pytest.mark.parametrize("kwargs", [dict(n_txns=2_000, n_accounts=50, n_days=5),
+                                        dict(n_txns=200, n_accounts=50),
+                                        dict(n_txns=50_000, n_accounts=100)])
+    def test_generator_handles_small_configurations(self, kwargs):
+        df = generate_data.generate_transactions(**kwargs)
+        assert len(df) == kwargs["n_txns"]
+        assert df["account_id"].nunique() <= kwargs["n_accounts"]
+
+    def test_generator_rejects_invalid_sizes(self):
+        with pytest.raises(ValueError):
+            generate_data.generate_transactions(n_txns=10, n_accounts=50)
+        with pytest.raises(ValueError):
+            generate_data.generate_transactions(n_days=0)
+
+    def test_config_validation(self):
+        with pytest.raises(ValueError):
+            rules.RuleConfig(structuring_low=10_000, structuring_high=9_000)
+        with pytest.raises(ValueError):
+            model.TriageConfig(contamination=0.9)
+        with pytest.raises(ValueError):
+            model.TriageConfig(high_threshold=90, critical_threshold=80)
+
+
+class TestDeterminismAndIdempotency:
+    def test_rerun_produces_identical_outputs(self, pipeline_run, tmp_path):
+        from src import pipeline
+        scored2, metrics2 = pipeline.run(verbose=False, data_dir=tmp_path)
+        pd.testing.assert_frame_equal(pipeline_run["scored"], scored2)
+        m1 = {k: v for k, v in pipeline_run["metrics"].items() if k != "generated_at"}
+        m2 = {k: v for k, v in metrics2.items() if k != "generated_at"}
+        assert m1 == m2
+        assert not list(tmp_path.glob("*.tmp"))  # atomic writes leave no temp files
+
+    def test_skip_generate_reuses_existing_file(self, pipeline_run, tmp_path):
+        from src import pipeline
+        src_txns = pd.read_parquet(pipeline_run["dir"] / "transactions.parquet")
+        sample = src_txns[src_txns["account_id"].isin(src_txns["account_id"].unique()[:40])]
+        sample.to_parquet(tmp_path / "transactions.parquet", index=False)
+        scored, _ = pipeline.run(skip_generate=True, verbose=False, data_dir=tmp_path)
+        assert len(scored) == len(sample)
+
+    def test_metrics_json_is_strict_json(self, pipeline_run):
+        text = (pipeline_run["dir"] / "metrics.json").read_text()
+        assert "NaN" not in text and "Infinity" not in text
+        assert model.load_metrics(pipeline_run["dir"] / "metrics.json")["comparison"]
+
+    def test_load_metrics_reports_missing_and_corrupt(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            model.load_metrics(tmp_path / "nope.json")
+        bad = tmp_path / "bad.json"
+        bad.write_text("{corrupt")
+        with pytest.raises(ValueError, match="corrupt"):
+            model.load_metrics(bad)
+
+
+class TestScoredInvariants:
+    def test_no_nulls_in_core_outputs(self, scored):
+        core = ["txn_id", "account_id", "timestamp", "amount", "rule_flag", "rule_count",
+                "ml_anomaly_score", "ml_flag", "rule_severity", "triage_score", "risk_tier",
+                "priority_flag", "is_exception", "audit_reason"]
+        assert scored[core].notna().all().all()
+
+    def test_flag_columns_are_binary(self, scored):
+        for col in ["rule_flag", "ml_flag", "priority_flag", "is_exception", *rules.RULE_COLUMNS]:
+            assert set(scored[col].unique()) <= {0, 1}, col
+
+    def test_priority_flag_matches_tiers(self, scored):
+        expected = scored["risk_tier"].isin(model.PRIORITY_TIERS).astype(int)
+        assert (scored["priority_flag"] == expected).all()
+
+    def test_features_are_finite(self, scored):
+        assert np.isfinite(scored[model.FEATURES].to_numpy(dtype=float)).all()
