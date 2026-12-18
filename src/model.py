@@ -352,8 +352,11 @@ def score_transactions(ruled: pd.DataFrame, cfg: TriageConfig = TriageConfig()
 
 
 def save_outputs(scored: pd.DataFrame, metrics: dict,
-                 scored_path: Path = SCORED_OUT, metrics_path: Path = METRICS_OUT) -> None:
-    Path(scored_path).parent.mkdir(parents=True, exist_ok=True)
+                 scored_path: Path | None = None, metrics_path: Path | None = None) -> None:
+    # Resolve defaults at call time so the module-level paths can be redirected (e.g. in tests).
+    scored_path = Path(scored_path or SCORED_OUT)
+    metrics_path = Path(metrics_path or METRICS_OUT)
+    scored_path.parent.mkdir(parents=True, exist_ok=True)
     scored.to_parquet(scored_path, index=False)
     Path(metrics_path).write_text(json.dumps(metrics, indent=2))
 

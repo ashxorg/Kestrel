@@ -342,13 +342,20 @@ def generate_transactions(seed: int = SEED, n_txns: int = N_TXNS,
     rng = np.random.default_rng(seed)
     book = _build_accounts(rng, n_accounts)
 
+    # Injection volumes are calibrated for 50k rows; scale them for other sizes so
+    # the anomaly rate stays ~2.5% (used by tests on small, fast datasets).
+    scale = n_txns / N_TXNS
+
+    def n_of(base: int) -> int:
+        return max(1, int(round(base * scale)))
+
     anomalies = (
-        _inject_velocity(rng, book, N_VELOCITY_EPISODES, n_days)
-        + _inject_amount_outliers(rng, book, N_AMOUNT_OUTLIERS, n_days)
-        + _inject_structuring(rng, book, N_STRUCTURING_EPISODES, n_days)
-        + _inject_foreign_channel(rng, book, N_FOREIGN_CHANNEL, n_days)
+        _inject_velocity(rng, book, n_of(N_VELOCITY_EPISODES), n_days)
+        + _inject_amount_outliers(rng, book, n_of(N_AMOUNT_OUTLIERS), n_days)
+        + _inject_structuring(rng, book, n_of(N_STRUCTURING_EPISODES), n_days)
+        + _inject_foreign_channel(rng, book, n_of(N_FOREIGN_CHANNEL), n_days)
     )
-    bursts = _legit_bursts(rng, book, N_LEGIT_BURSTS, n_days)
+    bursts = _legit_bursts(rng, book, n_of(N_LEGIT_BURSTS), n_days)
     n_normal = n_txns - len(anomalies) - len(bursts)
     normal = _normal_transactions(rng, book, n_normal, n_days)
 
