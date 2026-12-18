@@ -139,6 +139,16 @@ Outputs: `rule_flag` (0/1), `rule_count` (0–3), `rules_triggered`, plus diagno
 
 ## How to Run
 
+### Quick start: one command, any OS
+
+```bash
+python run_app.py
+```
+
+`run_app.py` handles everything and needs only the Python standard library to start. It creates `.venv/` and installs `requirements.txt` on the first run only, builds the data and scores if they are missing, and opens the dashboard in your browser. Options: `--refresh` regenerates the data, `--test` runs pytest first, and `--port 8502` / `--no-browser` control the server.
+
+### Step by step
+
 ```bash
 # 1. Create an environment and install dependencies
 python -m venv .venv
@@ -166,6 +176,7 @@ python -m pytest -v                  # test suite
 ## Project Structure
 
 ```
+├── run_app.py                # one-file launcher: setup + pipeline + dashboard (any OS)
 ├── app.py                    # Streamlit + Plotly executive audit dashboard
 ├── run.sh                    # one-command runner (add --app to launch the dashboard)
 ├── requirements.txt
