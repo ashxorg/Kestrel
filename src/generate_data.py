@@ -361,7 +361,7 @@ def generate_transactions(seed: int = SEED, n_txns: int = N_TXNS,
     scale = n_txns / N_TXNS
 
     def n_of(base: int) -> int:
-        return max(1, int(round(base * scale)))
+        return max(1, round(base * scale))
 
     anomalies = (
         _inject_velocity(rng, book, n_of(N_VELOCITY_EPISODES), n_days)
@@ -409,7 +409,8 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
     print(f"Injected anomalies: {n_anom:,} ({n_anom / len(df):.2%})")
     for name, cnt in df.loc[df["anomaly_type"] != "none", "anomaly_type"].value_counts().items():
         print(f"  - {name:<16} {cnt:>5,}")
-    print(f"Saved -> {path.relative_to(DATA_DIR.parent).as_posix() if path.resolve().is_relative_to(DATA_DIR.parent) else path}")
+    shown = path.relative_to(DATA_DIR.parent).as_posix() if path.resolve().is_relative_to(DATA_DIR.parent) else path
+    print(f"Saved -> {shown}")
     return df
 
 

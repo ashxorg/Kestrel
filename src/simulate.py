@@ -56,7 +56,7 @@ class Scenario:
         return (self.structuring_low, self.structuring_high) != (
             DEFAULT_RULES.structuring_low, DEFAULT_RULES.structuring_high)
 
-    def validate(self) -> "Scenario":
+    def validate(self) -> Scenario:
         self.triage_config()   # raises ValueError on an invalid combination
         self.rule_config()
         return self

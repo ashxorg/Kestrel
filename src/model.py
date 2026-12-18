@@ -380,7 +380,7 @@ def evaluate(df: pd.DataFrame, cfg: TriageConfig = TriageConfig()) -> dict:
         gt = df[y == 1]
         by_type = {
             str(t): {
-                "count": int(len(g)),
+                "count": len(g),
                 "static_rules": round(float(g["rule_flag"].mean()), 4),
                 "isolation_forest": round(float(g["ml_flag"].mean()), 4),
                 "combined_triage": round(float(g["priority_flag"].mean()), 4),
@@ -400,7 +400,7 @@ def evaluate(df: pd.DataFrame, cfg: TriageConfig = TriageConfig()) -> dict:
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "has_labels": has_labels,
         "dataset": {
-            "transactions": int(len(df)),
+            "transactions": len(df),
             "accounts": int(df["account_id"].nunique()),
             "ground_truth_anomalies": int(y.sum()) if has_labels else None,
             "anomaly_rate": round(float(y.mean()), 4) if has_labels else None,

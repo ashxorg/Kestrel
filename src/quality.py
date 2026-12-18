@@ -48,7 +48,7 @@ def run_contract(con: duckdb.DuckDBPyConnection, relation: str, name: str,
     fails = con.execute(f"SELECT {exprs} FROM {relation}").fetchone() if checks and total else [0] * len(checks)
 
     results = []
-    for c, failed in zip(checks, fails):
+    for c, failed in zip(checks, fails, strict=False):
         failed = int(failed or 0)
         rate = failed / total if total else 0.0
         ok = rate <= c.max_fail_rate

@@ -84,7 +84,8 @@ def insights(ctx: Ctx) -> list[str]:
         noisy = max(controls, key=lambda c: c["flagged"])
         out.append(C.insight(
             "Control effectiveness",
-            f"{best['label']} is the sharpest control (precision {best['precision']:.0%}, recall {best['recall']:.0%}); "
+            f"{best['label']} is the sharpest control "
+            f"(precision {best['precision']:.0%}, recall {best['recall']:.0%}); "
             f"{noisy['label']} generates the most alerts ({noisy['flagged']:,}) at {noisy['precision']:.1%} precision "
             "- a tuning candidate in the What-If lab.", "accent"))
     elif ctx.has_labels:
@@ -162,8 +163,10 @@ def benchmark(ctx: Ctx) -> None:
                 "- **Rule severity (0-100)** scales with how badly a control is breached.\n"
                 f"- **Model score:** {ctx.pack.score_label} (0-100).\n"
                 f"- **Triage:** a control fired → `{cfg.get('rule_weight', 0):.0%} × severity + "
-                f"{1 - cfg.get('rule_weight', 0):.0%} × model`; otherwise `{cfg.get('ml_only_weight', 0):.0%} × model`.\n"
-                f"- **Tiers:** Critical ≥ {cfg.get('critical_threshold', 85):.0f} · High ≥ {cfg.get('high_threshold', 65):.0f}"
+                f"{1 - cfg.get('rule_weight', 0):.0%} × model`; "
+                f"otherwise `{cfg.get('ml_only_weight', 0):.0%} × model`.\n"
+                f"- **Tiers:** Critical ≥ {cfg.get('critical_threshold', 85):.0f} · "
+                f"High ≥ {cfg.get('high_threshold', 65):.0f}"
                 f" · Medium ≥ {cfg.get('medium_threshold', 40):.0f} · Low otherwise.")
 
 
@@ -220,8 +223,9 @@ def render(ctx: Ctx) -> None:
     with st.container(border=True):
         top_l, top_r = st.columns([4, 1])
         headline = ctx.pack.headline
-        top_l.markdown(C.panel_title("Anomaly pulse", f"Exception volume over time with rolling {headline.label.lower()} "
-                                     "alerts" + (" · full ledger" if ctx.hourly is not None else "")),
+        scope = " · full ledger" if ctx.hourly is not None else ""
+        top_l.markdown(C.panel_title("Anomaly pulse", f"Exception volume over time with rolling "
+                                     f"{headline.label.lower()} alerts{scope}"),
                        unsafe_allow_html=True)
         freq = top_r.segmented_control("Granularity", ["Daily", "Hourly"], key="pulse_freq", default="Daily",
                                        label_visibility="collapsed")

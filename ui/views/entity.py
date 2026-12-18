@@ -51,7 +51,7 @@ def render(ctx: Ctx) -> None:
         st.markdown(C.empty_state(f"No {noun.lower()}s available."), unsafe_allow_html=True)
         return
     entity = st.selectbox(noun, options, index=options.index(default) if default in options else 0,
-                          key="deep_select", help=f"Pre-filled from your selection; ranked by peak triage.")
+                          key="deep_select", help="Pre-filled from your selection; ranked by peak triage.")
     st.session_state["deep_entity"] = entity
     if ctx.is_large:
         hist = _history(ctx.source.as_posix(), ent, str(entity), ctx.source.stat().st_mtime)
@@ -72,7 +72,8 @@ def render(ctx: Ctx) -> None:
     cards = [
         C.Kpi("Transactions", f"{len(hist):,}", f"{hist['timestamp'].min():%b %d} → {hist['timestamp'].max():%b %d}",
               accent=P.accent),
-        C.Kpi("Exceptions", f"{len(exc):,}", f"{len(exc) / max(len(hist), 1):.0%} of activity", accent=P.tiers["Medium"]),
+        C.Kpi("Exceptions", f"{len(exc):,}", f"{len(exc) / max(len(hist), 1):.0%} of activity",
+              accent=P.tiers["Medium"]),
         C.Kpi("Priority cases", f"{int(hist['priority_flag'].sum()):,}", "Critical + High", accent=P.tiers["Critical"]),
         C.Kpi("Peak triage", f"{hist['triage_score'].max():.0f}", "of 100", accent=P.tiers["High"]),
         C.Kpi("Total volume", f"${hist['amount'].sum():,.0f}", f"median ${hist['amount'].median():,.0f}",
@@ -120,7 +121,8 @@ def render(ctx: Ctx) -> None:
         if signals.empty:
             st.caption("No behavioural signals are available for this dataset.")
         else:
-            st.plotly_chart(charts.feature_signal_bar(signals, P, "Percentile vs normal transactions" if ctx.is_large else "Percentile vs all transactions"), config=PLOT)
+            axis = "Percentile vs normal transactions" if ctx.is_large else "Percentile vs all transactions"
+            st.plotly_chart(charts.feature_signal_bar(signals, P, axis), config=PLOT)
 
     with st.expander(f"All {len(hist):,} transactions for {entity}", icon=":material/table:"):
         cols = [c for c in ("txn_id", "timestamp", "account_id", "counterparty_id", "amount", "merchant_category",

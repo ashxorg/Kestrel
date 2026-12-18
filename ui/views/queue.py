@@ -5,8 +5,8 @@ from __future__ import annotations
 import streamlit as st
 
 from src import llm
-from ui import theme
 from ui import components as C
+from ui import theme
 from ui.context import Ctx, guarded, selected_ids
 from ui.views.investigate import column_config, queue_columns
 

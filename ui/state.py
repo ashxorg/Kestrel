@@ -23,7 +23,7 @@ THEME_CACHE_VERSION = 2
 
 
 @st.cache_resource(show_spinner=False)
-def _store() -> "OrderedDict[str, dict]":
+def _store() -> OrderedDict[str, dict]:
     return OrderedDict()
 
 
@@ -96,7 +96,9 @@ def theme_bridge(target: str | None = None, page_slugs: list[str] | None = None)
               const value = JSON.stringify(want);
               let changed = false;
               for (const p of paths.concat([w.location.pathname])) {{
-                if (w.localStorage.getItem(keyFor(p)) !== value) {{ w.localStorage.setItem(keyFor(p), value); changed = true; }}
+                if (w.localStorage.getItem(keyFor(p)) !== value) {{
+                  w.localStorage.setItem(keyFor(p), value); changed = true;
+                }}
               }}
               if (changed) w.location.reload();
             }} else if (w.localStorage.getItem(here) === null) {{

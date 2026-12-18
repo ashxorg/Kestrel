@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.query_engine import (EXAMPLE_PROMPTS, QuerySpec, describe_spec, parse_prompt,
-                              run_query, to_sql)
+from src.query_engine import EXAMPLE_PROMPTS, QuerySpec, describe_spec, parse_prompt, run_query, to_sql
 
 
 class TestParser:
@@ -138,7 +137,7 @@ class TestExecution:
 
     def test_compare_matches_metrics(self, scored, metrics):
         res = run_query(scored, "compare rules vs ML recall")
-        got = dict(zip(res.frame["approach"], res.frame["recall"]))
+        got = dict(zip(res.frame["approach"], res.frame["recall"], strict=False))
         for row in metrics["comparison"]:
             assert got[row["approach"]] == pytest.approx(row["recall"], abs=0.001)
 

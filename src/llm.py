@@ -43,12 +43,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Iterator
 
 from src.packs import RETAIL, Pack
-from src.query_engine import (CHANNELS, LABELS, OPS, TIERS, QuerySpec, parse_prompt, rank_metrics,
-                              rule_names, understood)
+from src.query_engine import CHANNELS, LABELS, OPS, TIERS, QuerySpec, parse_prompt, rank_metrics, rule_names, understood
 
 log = logging.getLogger(__name__)
 
@@ -107,7 +106,7 @@ def _request(path: str, payload: dict | None = None, timeout: float | None = Non
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(f"{_base()}{path}", data=data, method="POST" if data else "GET",
                                  headers={"Content-Type": "application/json"})
-    return urllib.request.urlopen(req, timeout=timeout or _timeout())  # noqa: S310 - local host enforced
+    return urllib.request.urlopen(req, timeout=timeout or _timeout())
 
 
 def pick_model(installed: list[str]) -> str | None:
@@ -450,7 +449,8 @@ def fallback_briefing(metrics: dict) -> str:
                      f"against static rules at {rules.get('precision', 0):.1%} / {rules.get('recall', 0):.1%}.")
     if q:
         parts.append(f"The priority queue holds {q.get('triage_priority_queue', 0):,} cases versus "
-                     f"{q.get('static_rules_queue', 0):,} rule alerts ({q.get('queue_reduction_pct', 0):.1f}% smaller), "
+                     f"{q.get('static_rules_queue', 0):,} rule alerts "
+                     f"({q.get('queue_reduction_pct', 0):.1f}% smaller), "
                      f"saving about {q.get('analyst_hours_saved', 0):,.0f} analyst hours.")
     tiers = f.get("risk_tiers", {})
     if tiers:

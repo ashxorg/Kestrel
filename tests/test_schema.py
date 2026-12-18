@@ -9,8 +9,7 @@ import pandas as pd
 import pytest
 
 from src import pipeline
-from src.schema import (SchemaError, read_table, suggest_column_mapping,
-                        validate_transactions)
+from src.schema import SchemaError, read_table, suggest_column_mapping, validate_transactions
 
 
 def _csv(df: pd.DataFrame, sep: str = ",") -> bytes:

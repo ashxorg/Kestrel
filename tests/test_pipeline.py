@@ -99,9 +99,9 @@ class TestSqlRulesUnit:
 
     def test_amount_outlier_requires_breach_and_baseline(self):
         history = [("A", f"2026-11-0{d} 12:00:00", 100.0) for d in range(1, 6)]
-        breach = _txns(history + [("A", "2026-11-08 12:00:00", 450.0)])
-        no_breach = _txns(history + [("A", "2026-11-08 12:00:00", 290.0)])
-        thin = _txns(history[:3] + [("A", "2026-11-08 12:00:00", 900.0)])
+        breach = _txns([*history, ("A", "2026-11-08 12:00:00", 450.0)])
+        no_breach = _txns([*history, ("A", "2026-11-08 12:00:00", 290.0)])
+        thin = _txns([*history[:3], ("A", "2026-11-08 12:00:00", 900.0)])
         assert _flags(breach, "rule_amount_outlier")[-1] == 1
         assert _flags(no_breach, "rule_amount_outlier")[-1] == 0
         assert _flags(thin, "rule_amount_outlier")[-1] == 0  # < 5 prior txns -> no baseline

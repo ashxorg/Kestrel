@@ -32,7 +32,8 @@ def _warm_in_background() -> None:
 
 def _status_card(ctx: Ctx, st_: llm.OllamaStatus) -> None:
     with st.container(border=True):
-        st.markdown(C.panel_title("Local model", "Runs on this machine through Ollama · no API keys, no cloud, no cost"),
+        st.markdown(C.panel_title("Local model",
+                                  "Runs on this machine through Ollama · no API keys, no cloud, no cost"),
                     unsafe_allow_html=True)
         rows = [("Status", "Ready" if st_.available else "Offline"), ("Host", st_.host),
                 ("Model", st_.model or "-"), ("Installed", ", ".join(st_.models) or "-")]

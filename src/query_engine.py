@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, field
-
 from pathlib import Path
 
 import duckdb
@@ -141,7 +140,7 @@ class QuerySpec:
         return d
 
     @classmethod
-    def from_dict(cls, data: dict, pack: Pack = RETAIL) -> "QuerySpec":
+    def from_dict(cls, data: dict, pack: Pack = RETAIL) -> QuerySpec:
         """Build a spec from untrusted input (e.g. an LLM), rejecting anything off-schema."""
         if not isinstance(data, dict):
             raise ValueError("Query spec must be a JSON object.")
@@ -288,14 +287,15 @@ def parse_prompt(prompt: str, pack: Pack = RETAIL) -> QuerySpec:
 
     # --- top N ------------------------------------------------------------------
     matches, text = _consume(
-        r"\b(?:top|worst|riskiest|highest[- ]risk)\s+(\d{1,4})?\s*(accounts?|customers?|clients?|recipients?|payees?|mules?|beneficiar(?:y|ies))"
-        r"(?:\s+(?:by|with|ranked by|for)\s+(?:the\s+)?(?:most\s+)?([a-z\- ]+?))?(?=$|[,.;]|\s+(?:in|with|above|over|below|under|where|and|that)\b|\s*$)",
+        r"\b(?:top|worst|riskiest|highest[- ]risk)\s+(\d{1,4})?\s*(accounts?|customers?|clients?|recipients?|payees?|mules?|beneficiar(?:y|ies))"  # noqa: E501
+        r"(?:\s+(?:by|with|ranked by|for)\s+(?:the\s+)?(?:most\s+)?([a-z\- ]+?))?(?=$|[,.;]|\s+(?:in|with|above|over|below|under|where|and|that)\b|\s*$)",  # noqa: E501
         text)
     for m in matches:
         spec.intent = "top_accounts"
         spec.top_n = max(1, min(int(m.group(1) or 10), MAX_TOP_N))
         spec.rank_by = _rank_metric(m.group(3) or "", pack)
-    matches, text = _consume(r"\b(?:top|first|latest)\s+(\d{1,4})\s*(transactions?|txns?|cases?|exceptions?|alerts?|rows?)?", text)
+    matches, text = _consume(
+        r"\b(?:top|first|latest)\s+(\d{1,4})\s*(transactions?|txns?|cases?|exceptions?|alerts?|rows?)?", text)
     for m in matches:
         spec.limit = max(1, min(int(m.group(1)), MAX_LIMIT))
     if spec.intent == "filter" and re.search(r"\b(top|riskiest|worst)\s+(accounts?|customers?|recipients?)\b", low):
@@ -303,8 +303,10 @@ def parse_prompt(prompt: str, pack: Pack = RETAIL) -> QuerySpec:
 
     # --- numeric conditions: triage / ML score before plain amounts -------------
     for key, field_pat in (("triage", r"(?:triage(?:\s+score)?|risk\s+score|priority\s+score)"),
-                           ("ml", r"(?:ml(?:\s+anomaly)?(?:\s+score)?|anomaly\s+score|model\s+score|isolation\s+forest\s+score)")):
-        matches, text = _consume(rf"\b{field_pat}\s*(?:is\s+)?(?:between\s+)(\d+(?:\.\d+)?)\s*(?:and|-|to)\s*(\d+(?:\.\d+)?)", text)
+                           ("ml", r"(?:ml(?:\s+anomaly)?(?:\s+score)?|anomaly\s+score|model\s+score"
+                                  r"|isolation\s+forest\s+score)")):
+        matches, text = _consume(
+            rf"\b{field_pat}\s*(?:is\s+)?(?:between\s+)(\d+(?:\.\d+)?)\s*(?:and|-|to)\s*(\d+(?:\.\d+)?)", text)
         for m in matches:
             lo, hi = sorted([float(m.group(1)), float(m.group(2))])
             spec.conditions += [(key, ">=", lo), (key, "<=", hi)]
@@ -445,7 +447,7 @@ def _where(spec: QuerySpec, has_labels: bool, pack: Pack = RETAIL,
         if r in keys:
             rule_terms.append(f"{keys[r]} = 1")
         elif r == "ml_only":
-            gb = columns is None and pack.key != "retail" or columns is not None and "gb_flag" in columns
+            gb = (columns is None and pack.key != "retail") or (columns is not None and "gb_flag" in columns)
             rule_terms.append("(rule_flag = 0 AND (ml_flag = 1 OR gb_flag = 1))" if gb
                               else "(rule_flag = 0 AND ml_flag = 1)")
         elif r == "any_rule":
@@ -508,7 +510,8 @@ def to_sql(spec: QuerySpec, has_labels: bool = True, table: str = "scored", pack
                     f"       SUM({flag}) AS flagged,\n"
                     f"       SUM({flag} * ground_truth_anomaly) AS true_positives,\n"
                     f"       ROUND(SUM({flag} * ground_truth_anomaly) / NULLIF(SUM({flag}), 0), 3) AS precision,\n"
-                    f"       ROUND(SUM({flag} * ground_truth_anomaly) / NULLIF(SUM(ground_truth_anomaly), 0), 3) AS recall\n"
+                    f"       ROUND(SUM({flag} * ground_truth_anomaly)"
+                    f" / NULLIF(SUM(ground_truth_anomaly), 0), 3) AS recall\n"
                     f"FROM {table}{where_sql}")
         return "\nUNION ALL\n".join(block(n, f) for n, f in compare_approaches(pack, columns))
 

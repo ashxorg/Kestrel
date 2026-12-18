@@ -281,7 +281,7 @@ def rule_summary(ruled: pd.DataFrame) -> pd.DataFrame:
     """Per-control flag counts and (when labels exist) precision against ground truth."""
     has_labels = "ground_truth_anomaly" in ruled.columns
     rows = []
-    for col in RULE_COLUMNS + ["rule_flag"]:
+    for col in [*RULE_COLUMNS, "rule_flag"]:
         flagged = ruled[col] == 1
         n = int(flagged.sum())
         row = {"control": RULE_LABELS.get(col, "ANY RULE"), "flagged": n}

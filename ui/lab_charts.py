@@ -161,7 +161,7 @@ def ci_forest(comparison: list[dict], p: Palette) -> go.Figure:
     fig.update_xaxes(range=[-0.02, 1.02], tickformat=".0%")
     fig.update_yaxes(categoryorder="array", categoryarray=names)
     fig.update_annotations(font=dict(color=p.text_2, size=12), x=None)
-    for ann, x in zip(fig.layout.annotations, [0, 0.53]):
+    for ann, x in zip(fig.layout.annotations, [0, 0.53], strict=False):
         ann.update(x=x, xanchor="left")
     return fig
 
@@ -237,14 +237,16 @@ def lineage_dot(manifest: dict | None, quality: dict | None, metrics: dict, p: P
     node = (f'node [shape=box style="rounded,filled" fontname="Helvetica" fontsize=11 color="{p.axis}" '
             f'fillcolor="{p.surface}" fontcolor="{p.text}" penwidth=1.2 margin="0.25,0.12"]')
     soft = p.accent + "33"
-    lines = ["digraph G {", f'rankdir={"TB" if manifest else "LR"}; bgcolor="transparent"; nodesep=0.45; ranksep=0.55; newrank=true;', node,
+    graph = f'rankdir={"TB" if manifest else "LR"}; bgcolor="transparent"; nodesep=0.45; ranksep=0.55; newrank=true;'
+    ok = f'fillcolor="{p.surface_2}" penwidth=1.8 color="{p.good}"'
+    lines = ["digraph G {", graph, node,
              f'edge [color="{p.text_3}" arrowsize=0.7 penwidth=1.1]']
     if manifest:
         src = manifest.get("source", {})
         lines += [
             f'src [label={lab("Source", extra=_short(str(src.get("file", "")), 24))} fillcolor="{p.surface_2}"]',
             f'bronze [label={lab("Bronze", "bronze", "typed Parquet + row ids")}]',
-            f'dq [label={lab("Data contract", "contract", dq)} fillcolor="{p.surface_2}" penwidth=1.8 color="{p.good}"]',
+            f'dq [label={lab("Data contract", "contract", dq)} {ok}]',
             f'silver [label={lab("Silver", "silver", "features + SQL controls")}]',
             f'train [label={lab("Models", "train" if "train" in stages else "load_models", "GBM x2 + IForest")}'
             f' fillcolor="{soft}"]',
@@ -258,7 +260,7 @@ def lineage_dot(manifest: dict | None, quality: dict | None, metrics: dict, p: P
     else:
         lines += [
             f'gen [label=<<b>Source</b><br/>{ds.get("transactions", 0):,} rows>]',
-            f'dq [label=<<b>Data contract</b><br/>{escape(dq)}> fillcolor="{p.surface_2}" penwidth=1.8 color="{p.good}"]',
+            f'dq [label=<<b>Data contract</b><br/>{escape(dq)}> {ok}]',
             'rules [label=<<b>SQL controls</b><br/>DuckDB window functions>]',
             f'model [label=<<b>Isolation Forest</b><br/>+ triage blend> fillcolor="{soft}"]',
             'gold [label=<<b>Scored ledger</b><br/>tiers + rationale>]',

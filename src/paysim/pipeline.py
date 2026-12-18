@@ -27,10 +27,10 @@ import platform
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
 
 import duckdb
 import numpy as np
@@ -42,8 +42,14 @@ from src import evaluation as E
 from src import quality
 from src.paysim import ingest
 from src.paysim.models import MobileTriageConfig, ModelBundle, score_frame, train_models
-from src.paysim.transform import (BEHAVIOUR_FEATURES, FULL_FEATURES, RULE_COLUMNS, RULE_LABELS,
-                                  MobileRuleConfig, silver_sql)
+from src.paysim.transform import (
+    BEHAVIOUR_FEATURES,
+    FULL_FEATURES,
+    RULE_COLUMNS,
+    RULE_LABELS,
+    MobileRuleConfig,
+    silver_sql,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SOURCE = ROOT / "dataset" / "Synthetic_Financial_Datasets_For_Fraud_Detection.csv"
@@ -153,7 +159,7 @@ def _load_window(con, paths: Paths, where: str, columns: list[str]) -> pd.DataFr
 
 def _train(con, paths: Paths, cfg: MobileTriageConfig) -> ModelBundle:
     cols = [*FULL_FEATURES, "ground_truth_anomaly"]
-    keep = int(round(cfg.negative_sample_rate * 1000))
+    keep = round(cfg.negative_sample_rate * 1000)
     train = _load_window(con, paths, f"split = 'train' AND (ground_truth_anomaly = 1 OR "
                                      f"(row_id * 2654435761) % 1000 < {keep})", cols)
     valid = _load_window(con, paths, "split = 'valid'", cols)
@@ -309,7 +315,7 @@ def _evaluate(con, paths: Paths, bundle: ModelBundle, cfg: MobileTriageConfig, r
     if has_labels:
         for t, g in test[test["ground_truth_anomaly"] == 1].groupby("merchant_category"):
             by_type[f"fraud_{str(t).lower()}"] = {
-                "count": int(len(g)), "static_rules": round(float(g["rule_flag"].mean()), 4),
+                "count": len(g), "static_rules": round(float(g["rule_flag"].mean()), 4),
                 "isolation_forest": round(float(g["ml_flag"].mean()), 4),
                 "gradient_boosting": round(float(g["gb_flag"].mean()), 4),
                 "combined_triage": round(float(g["priority_flag"].mean()), 4)}

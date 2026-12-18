@@ -66,8 +66,7 @@ def is_paysim_shaped(columns: list[str]) -> bool:
 def _batches(path: Path, block_size: int):
     if path.suffix.lower() in (".parquet", ".pq"):
         pf = pq.ParquetFile(path)
-        for batch in pf.iter_batches(batch_size=500_000):
-            yield batch
+        yield from pf.iter_batches(batch_size=500_000)
         return
     header = detect_columns(path)
     sep = "\t" if path.suffix.lower() == ".tsv" else ","

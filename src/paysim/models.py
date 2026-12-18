@@ -106,7 +106,7 @@ class ModelBundle:
         (directory / "model_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     @classmethod
-    def load(cls, directory: Path) -> "ModelBundle":
+    def load(cls, directory: Path) -> ModelBundle:
         directory = Path(directory)
         meta_path = directory / "model_meta.json"
         if not meta_path.exists():
@@ -160,7 +160,7 @@ def train_models(train: pd.DataFrame, valid: pd.DataFrame, cfg: MobileTriageConf
         b_score = bundle.behaviour_probability(valid) * 100
         behaviour_threshold = float(np.clip(best_f1_threshold(valid["ground_truth_anomaly"], b_score), 0.01, 99.99))
     bundle.meta = {
-        "train_rows_sampled": int(len(train)), "train_frauds": int(y.sum()),
+        "train_rows_sampled": len(train), "train_frauds": int(y.sum()),
         "hgb_iterations_full": int(hgb_full.n_iter_), "hgb_iterations_behaviour": int(hgb_beh.n_iter_),
         "behaviour_threshold": behaviour_threshold, "config": asdict(cfg),
     }

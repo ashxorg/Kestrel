@@ -178,7 +178,8 @@ def anomaly_pulse(df: pd.DataFrame, p: Palette, freq: str = "D", headline_col: s
     fig.add_scatter(x=rolling.index, y=rolling.values, mode="lines", name=f"{headline_label} (24h)",
                     line=dict(color=p.tiers["Critical"], width=2, shape="spline", smoothing=0.4),
                     fill="tozeroy", fillcolor=p.tiers["Critical"] + "22", showlegend=False,
-                    hovertemplate="%{x|%b %d %H:00}<br>" + headline_label + " alerts (24h): <b>%{y:.0f}</b><extra></extra>",
+                    hovertemplate="%{x|%b %d %H:00}<br>" + headline_label
+                    + " alerts (24h): <b>%{y:.0f}</b><extra></extra>",
                     row=2, col=1)
     layout = plotly_layout(p, 490, barmode="stack", bargap=0.18, hovermode="x unified",
                            margin=dict(l=8, r=12, t=74, b=8))
@@ -236,7 +237,8 @@ def benchmark_chart(metrics: dict, p: Palette) -> go.Figure:
                         subplot_titles=("Precision · Recall · F1" if labelled else "Labels unavailable",
                                         "Review queue size"))
     if labelled:
-        for (col, name), color in zip([("precision", "Precision"), ("recall", "Recall"), ("f1", "F1")], p.series):
+        measures = [("precision", "Precision"), ("recall", "Recall"), ("f1", "F1")]
+        for (col, name), color in zip(measures, p.series, strict=False):
             fig.add_bar(x=comp["label"], y=comp[col], name=name, marker_color=color,
                         marker_line=dict(color=p.surface, width=2), text=comp[col].map(lambda v: f"{v:.2f}"),
                         textposition="outside", textfont=dict(color=p.text_2, size=11),
@@ -262,7 +264,7 @@ def benchmark_chart(metrics: dict, p: Palette) -> go.Figure:
         fig.update_yaxes(range=[0, np.log10(top) + 0.45], row=1, col=2, title_text="log scale",
                          title_font=dict(color=p.text_3, size=10))
     fig.update_annotations(font=dict(color=p.text_2, size=12))
-    for ann, x in zip(fig.layout.annotations, [0, 0.72]):
+    for ann, x in zip(fig.layout.annotations, [0, 0.72], strict=False):
         ann.update(x=x, xanchor="left")
     return fig
 
@@ -346,13 +348,15 @@ def feature_signals(row: pd.Series, population: pd.DataFrame, signals=None) -> p
     return pd.DataFrame(out)
 
 
-def feature_signal_bar(signals: pd.DataFrame, p: Palette, axis_title: str = "Percentile vs all transactions") -> go.Figure:
+def feature_signal_bar(signals: pd.DataFrame, p: Palette,
+                       axis_title: str = "Percentile vs all transactions") -> go.Figure:
     s = signals.iloc[::-1]
     colors = [p.tiers["Critical"] if v >= 95 else p.tiers["High"] if v >= 80 else p.neutral
               for v in s["percentile"]]
     fig = go.Figure(go.Bar(
-        y=s["feature"], x=s["percentile"], orientation="h", marker=dict(color=colors, line=dict(color=p.surface, width=2)),
-        text=[f"{v} · p{pct:.0f}" for v, pct in zip(s["value"], s["percentile"])], textposition="outside",
+        y=s["feature"], x=s["percentile"], orientation="h",
+        marker=dict(color=colors, line=dict(color=p.surface, width=2)),
+        text=[f"{v} · p{pct:.0f}" for v, pct in zip(s["value"], s["percentile"], strict=False)], textposition="outside",
         textfont=dict(color=p.text_2, size=11), cliponaxis=False,
         hovertemplate="%{y}<br>Value %{text}<br>More unusual than %{x:.0f}% of transactions<extra></extra>",
     ))
@@ -407,7 +411,7 @@ def threshold_tradeoff(curve: pd.DataFrame, p: Palette, current: float) -> go.Fi
     fig.update_yaxes(gridcolor=p.grid, linecolor=p.axis, tickfont=dict(color=p.text_2, size=11), zeroline=False)
     fig.update_yaxes(range=[0, 1.05], tickformat=".0%", row=1, col=1)
     fig.update_annotations(font=dict(color=p.text_2, size=12))
-    for ann, x in zip(fig.layout.annotations, [0, 0.64]):
+    for ann, x in zip(fig.layout.annotations, [0, 0.64], strict=False):
         ann.update(x=x, xanchor="left")
     return fig
 
@@ -418,7 +422,7 @@ def scenario_comparison(rows: pd.DataFrame, p: Palette) -> go.Figure:
         x=rows["Scenario"], y=rows["Priority queue"],
         marker=dict(color=[p.neutral] + [p.accent] * (len(rows) - 1), line=dict(color=p.surface, width=2)),
         text=[f"{q:,}" + (f" · R {r:.0%}" if pd.notna(r) else "")
-              for q, r in zip(rows["Priority queue"], rows["Triage recall"])],
+              for q, r in zip(rows["Priority queue"], rows["Triage recall"], strict=False)],
         textposition="outside", textfont=dict(color=p.text_2, size=11),
         hovertemplate="<b>%{x}</b><br>Priority queue: %{y:,}<extra></extra>"))
     fig.update_layout(**plotly_layout(p, 280, bargap=0.45, showlegend=False))

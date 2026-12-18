@@ -84,13 +84,15 @@ def render(ctx: Ctx) -> None:
     if ab:
         cards.append(C.insight("Label leakage, measured",
                                f"PR-AUC {ab['full_model']['average_precision']:.4f} with balance fields vs "
-                               f"{ab['behaviour_only']['average_precision']:.4f} without. The account-drain control alone "
+                               f"{ab['behaviour_only']['average_precision']:.4f} without. "
+                               "The account-drain control alone "
                                f"has precision {ab['drain_rule_alone']['precision']:.2f} and recall "
                                f"{ab['drain_rule_alone']['recall']:.2f}: a simulator artefact, not skill.", "warn"))
     if ev.get("prior_shift"):
         sp = ev["split"]
         cards.append(C.insight("Out-of-time and prior shift",
-                               f"Trained on days {sp['train']['days'][0]:g}-{sp['train']['days'][1]:g}, thresholds set on "
+                               f"Trained on days {sp['train']['days'][0]:g}-{sp['train']['days'][1]:g}, "
+                               "thresholds set on "
                                f"days {sp['valid']['days'][0]:g}-{sp['valid']['days'][1]:g}, tested on days "
                                f"{sp['test']['days'][0]:g}-{sp['test']['days'][1]:g}. Fraud prevalence is "
                                f"{ev['prior_shift']:.1f}x higher in the test window.", "accent"))

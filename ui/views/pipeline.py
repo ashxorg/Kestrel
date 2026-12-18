@@ -144,14 +144,17 @@ def render(ctx: Ctx) -> None:
                         unsafe_allow_html=True)
             c1, c2 = st.columns(2, gap="medium")
             src = m.get("source", {})
-            c1.markdown(C.stat_rows([("Source", src.get("file", "-")), ("SHA-256", src.get("sha256", "-")[:24] + "…"),
-                                     ("Source bytes", _human(src.get("bytes", 0))), ("Created", m.get("created_at", "-")),
+            c1.markdown(C.stat_rows([("Source", src.get("file", "-")),
+                                     ("SHA-256", src.get("sha256", "-")[:24] + "…"),
+                                     ("Source bytes", _human(src.get("bytes", 0))),
+                                     ("Created", m.get("created_at", "-")),
                                      ("Config hash", m.get("config_hash", "-"))]), unsafe_allow_html=True)
             c2.markdown(C.stat_rows([(k, str(v)) for k, v in m.get("versions", {}).items()]), unsafe_allow_html=True)
             outs = []
             for name, rel in m.get("outputs", {}).items():
                 path = ctx.ds.root / rel
-                outs.append({"Artefact": name, "Path": rel, "Size": _human(path.stat().st_size) if path.exists() else "-"})
+                size = _human(path.stat().st_size) if path.exists() else "-"
+                outs.append({"Artefact": name, "Path": rel, "Size": size})
             st.dataframe(pd.DataFrame(outs), hide_index=True)
 
     with st.container(border=True):

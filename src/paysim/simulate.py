@@ -49,7 +49,7 @@ class MobileScenario:
     def rule_config(self) -> MobileRuleConfig:
         return MobileRuleConfig(large_transfer_threshold=self.large_transfer_threshold, fan_in_min=self.fan_in_min)
 
-    def validate(self) -> "MobileScenario":
+    def validate(self) -> MobileScenario:
         self.triage_config()
         self.rule_config()
         if self.gb_threshold is not None and not 0 <= self.gb_threshold <= 100:

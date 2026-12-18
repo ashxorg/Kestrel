@@ -20,6 +20,7 @@ Works on Windows, macOS and Linux using only the standard library to bootstrap:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import os
 import subprocess
@@ -59,7 +60,8 @@ def run(cmd: list[str], **kwargs) -> None:
 # Stage 1 - bootstrap (runs under whatever Python the user invoked)
 # --------------------------------------------------------------------------- #
 def bootstrap(argv: list[str]) -> None:
-    if sys.version_info < (3, 10):
+    # Runs under whatever interpreter the user invoked, so the floor must be checked at runtime.
+    if sys.version_info < (3, 10):  # noqa: UP036
         sys.exit(f"Python 3.10+ is required (found {sys.version.split()[0]}).")
 
     py = venv_python()
@@ -133,17 +135,17 @@ def main(argv: list[str]) -> None:
     report_local_ai()
 
     if args.test:
-        step("Running test suite")
+        step("Installing test tools and running the test suite")
+        run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
+             "-r", str(ROOT / "requirements-dev.txt")])
         run([sys.executable, "-m", "pytest", "-q"])
 
     step(f"Launching dashboard at http://localhost:{args.port}  (press Ctrl+C to stop)")
     cmd = [sys.executable, "-m", "streamlit", "run", str(ROOT / "app.py"),
            "--server.port", str(args.port),
            "--server.headless", "true" if args.no_browser else "false"]
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         subprocess.run(cmd, cwd=ROOT)
-    except KeyboardInterrupt:
-        pass
     print("\nDashboard stopped.")
 
 

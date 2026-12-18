@@ -221,8 +221,8 @@ def _manage_tab() -> None:
 @guarded("Bring your data")
 def render(ctx: Ctx | None) -> None:
     st.markdown(C.page_hero("Bring your own data",
-                            "Upload a file or ingest a large one from disk. It is validated, scored and evaluated by the "
-                            "same pipeline, then appears in the dataset switcher across every page.",
+                            "Upload a file or ingest a large one from disk. It is validated, scored and evaluated "
+                            "by the same pipeline, then appears in the dataset switcher across every page.",
                             kicker="Self-service"), unsafe_allow_html=True)
     t1, t2, t3 = st.tabs([":material/upload_file: Upload a file", ":material/hard_drive: Ingest a large file",
                           ":material/folder_managed: Your datasets"])

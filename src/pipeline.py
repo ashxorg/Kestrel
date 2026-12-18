@@ -17,8 +17,8 @@ Usage
 from __future__ import annotations
 
 import argparse
-import os
 import json
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,7 +40,7 @@ class Artifacts:
     metrics: Path
 
     @classmethod
-    def in_dir(cls, data_dir: Path | str) -> "Artifacts":
+    def in_dir(cls, data_dir: Path | str) -> Artifacts:
         d = Path(data_dir)
         return cls(d / "transactions.parquet", d / "transactions_ruled.parquet",
                    d / "scored_transactions.parquet", d / "metrics.json")
