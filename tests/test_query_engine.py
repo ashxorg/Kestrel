@@ -54,6 +54,13 @@ class TestParser:
         assert parse_prompt("acc563").accounts == ["ACC00563"]
         assert parse_prompt("account id: CUST-42").accounts == ["CUST-42"]
 
+    def test_everyday_wording(self):
+        assert parse_prompt("AI-only alerts").rules == ["ml_only"]
+        assert parse_prompt("false alarms above $500").label == "false_positive"
+        assert parse_prompt("payments with AI score over 70").conditions == [("ml", ">", 70.0)]
+        assert parse_prompt("which approach works best").intent == "compare"
+        assert parse_prompt("top 5 accounts by most money").rank_by == "amount"
+
     def test_geography_channel_timing_and_labels(self):
         spec = parse_prompt("ML-only escalations in KY or PA via online at night")
         assert spec.rules == ["ml_only"]
@@ -77,7 +84,7 @@ class TestParser:
 
     def test_describe_spec_chips(self):
         chips = describe_spec(parse_prompt("show critical structuring above $9k"))
-        assert "Tier: Critical" in chips and "Amount > $9,000" in chips
+        assert "Risk level: Critical" in chips and "Amount > $9,000" in chips
 
 
 class TestSqlTranslation:
@@ -144,7 +151,7 @@ class TestExecution:
     def test_empty_result_explains_why(self, scored):
         res = run_query(scored, "foreign accounts with triage > 80")
         if res.frame.empty:
-            assert "highest triage score" in res.summary
+            assert "highest risk score" in res.summary
         res = run_query(scored, "account ACC99999")
         assert res.frame.empty and "ACC99999" in res.summary
 

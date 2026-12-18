@@ -157,7 +157,7 @@ class TestEvaluation:
         ev = built["metrics"]["evaluation"]
         assert ev["split"]["test"]["steps"][0] > 360
         tested = sum(r["true_positives"] + (r["flagged"] - r["true_positives"]) for r in built["metrics"]["comparison"]
-                     if r["approach"] == "Static SQL Rules")
+                     if r["approach"] == "Fixed rules")
         assert tested <= ev["split"]["test"]["rows"]
         assert {"curves", "calibration", "capacity", "importance", "ablation"} <= set(ev)
 
@@ -220,7 +220,7 @@ class TestPackIntegration:
         assert len(res.frame) <= 50 and res.total_matches >= len(res.frame)
         assert (res.frame["merchant_category"] == "TRANSFER").all()
         res = run_query(path, "compare rules vs ML recall", MOBILE_MONEY)
-        assert "Gradient Boosting" in set(res.frame["approach"])
+        assert "AI fraud model" in set(res.frame["approach"])
 
     def test_simulator_baseline_and_levers(self, built):
         whatif = pd.read_parquet(built["out"] / "gold" / "whatif.parquet")

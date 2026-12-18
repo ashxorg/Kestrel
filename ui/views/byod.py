@@ -1,4 +1,4 @@
-"""Bring your data: upload or ingest any transaction file; it becomes a first-class dataset in the console."""
+"""Your Data: upload or load any payments file; it then shows up on every page like the built-in data."""
 
 from __future__ import annotations
 
@@ -20,10 +20,10 @@ from ui.context import Ctx, guarded
 
 DATASET_DIR = registry.ROOT / "dataset"
 NOT_PRESENT = "- not in file -"
-MAP_FIELDS = [("account_id", "Account ID", True), ("timestamp", "Timestamp", True), ("amount", "Amount", True),
-              ("txn_id", "Transaction ID", False), ("merchant_category", "Merchant category", False),
-              ("country", "Country", False), ("channel", "Channel", False), ("is_foreign", "Is foreign (0/1)", False),
-              ("ground_truth_anomaly", "Ground-truth label (0/1)", False), ("anomaly_type", "Anomaly type", False)]
+MAP_FIELDS = [("account_id", "Account", True), ("timestamp", "Date and time", True), ("amount", "Amount", True),
+              ("txn_id", "Payment ID", False), ("merchant_category", "Kind of shop", False),
+              ("country", "Country", False), ("channel", "How paid", False), ("is_foreign", "Paid abroad (0/1)", False),
+              ("ground_truth_anomaly", "Known fraud (0/1)", False), ("anomaly_type", "Kind of fraud", False)]
 
 
 def _columns_of(data: bytes, name: str) -> list[str]:
@@ -51,12 +51,12 @@ def _activate(ds_id: str) -> None:
 def _run_paysim(source: Path, ds_id: str, name: str, mode: str) -> bool:
     out = registry.UPLOADS / ds_id
     models = paysim_pipeline.DEFAULT_OUT / "models"
-    with st.status(f"Running the medallion pipeline on {source.name}...", expanded=True) as box:
+    with st.status(f"Checking and preparing {source.name}...", expanded=True) as box:
         try:
             paysim_pipeline.run(source, out, mode=mode, models_dir=models if mode == "score" else None, name=name,
                                 force=True, log=lambda msg: box.write(msg))
         except Exception as exc:  # surface the reason, keep the console alive
-            box.update(label="Pipeline failed", state="error")
+            box.update(label="Something went wrong", state="error")
             st.error(f"Could not process **{source.name}**: {exc}", icon=":material/error:")
             shutil.rmtree(out, ignore_errors=True)
             return False
@@ -67,23 +67,24 @@ def _run_paysim(source: Path, ds_id: str, name: str, mode: str) -> bool:
 def _paysim_flow(data: bytes, filename: str, cols: list[str]) -> None:
     has_labels = "isFraud" in cols
     models_ready = (paysim_pipeline.DEFAULT_OUT / "models" / "model_meta.json").exists()
-    st.success(f"PaySim-shaped file detected ({len(cols)} columns, {'labelled' if has_labels else 'unlabelled'}). "
-               "It will run through the same out-of-core pipeline as the 6.36M-row reference run.",
+    st.success(f"This file has the PaySim layout ({len(cols)} columns, "
+               f"{'with known fraud marked' if has_labels else 'without known fraud marked'}). "
+               "It will go through exactly the same steps as the 6.36 million-payment example.",
                icon=":material/verified:")
     c1, c2 = st.columns([2, 2])
-    name = c1.text_input("Dataset name", value=Path(filename).stem[:40], key="byod_ps_name", max_chars=60)
-    options = ["Score with the trained models"] * models_ready + ["Train new models on this file"] * has_labels
+    name = c1.text_input("Name for this data", value=Path(filename).stem[:40], key="byod_ps_name", max_chars=60)
+    options = ["Check it with the existing AI"] * models_ready + ["Teach a new AI from this file"] * has_labels
     if not options:
-        st.error("No trained models exist yet and this file has no isFraud labels to train on. Run "
-                 "`python -m src.paysim` first.", icon=":material/error:")
+        st.error("There is no AI yet, and this file has no known fraud (isFraud) to learn from. Prepare the "
+                 "PaySim example first with `python -m src.paysim`.", icon=":material/error:")
         return
-    mode = c2.radio("Mode", options, key="byod_ps_mode", horizontal=True)
-    if st.button("Process dataset", icon=":material/bolt:", type="primary"):
+    mode = c2.radio("What to do", options, key="byod_ps_mode", horizontal=True)
+    if st.button("Start", icon=":material/bolt:", type="primary"):
         ds_id = registry.new_upload_id(name or filename)
         target = registry.UPLOADS / ds_id / f"source{Path(filename).suffix.lower() or '.csv'}"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-        if _run_paysim(target, ds_id, name or ds_id, "score" if mode.startswith("Score") else "train"):
+        if _run_paysim(target, ds_id, name or ds_id, "score" if mode.startswith("Check") else "train"):
             _activate(ds_id)
             st.rerun()
 
@@ -95,8 +96,8 @@ def _generic_flow(data: bytes, filename: str) -> None:
         st.error(f"Could not read **{filename}**: {exc}", icon=":material/error:")
         return
     with st.container(border=True):
-        st.markdown(C.panel_title("Column mapping", f"{len(raw):,} rows × {raw.shape[1]} columns · auto-mapped from "
-                                  "header names; override any field"), unsafe_allow_html=True)
+        st.markdown(C.panel_title("Match your columns", f"{len(raw):,} rows × {raw.shape[1]} columns · we guessed "
+                                  "from the column names; change any that are wrong"), unsafe_allow_html=True)
         st.dataframe(raw.head(6), hide_index=True)
         suggested = schema.suggest_column_mapping(list(raw.columns))
         options = [NOT_PRESENT, *map(str, raw.columns)]
@@ -112,16 +113,16 @@ def _generic_flow(data: bytes, filename: str) -> None:
         chosen = [v for v in mapping.values() if v]
         dupes = sorted({v for v in chosen if chosen.count(v) > 1})
         if missing:
-            st.warning(f"Map the required field(s): {', '.join(missing)}.", icon=":material/warning:")
+            st.warning(f"Please choose a column for: {', '.join(missing)}.", icon=":material/warning:")
         if dupes:
-            st.warning(f"Each source column can map to one field only: {', '.join(dupes)}.", icon=":material/warning:")
-        name = st.text_input("Dataset name", value=Path(filename).stem[:40], key="byod_name", max_chars=60)
-        if st.button("Score dataset", icon=":material/bolt:", type="primary", disabled=bool(missing or dupes)):
-            with st.spinner("Validating, running SQL controls and the Isolation Forest..."):
+            st.warning(f"Each of your columns can be used only once: {', '.join(dupes)}.", icon=":material/warning:")
+        name = st.text_input("Name for this data", value=Path(filename).stem[:40], key="byod_name", max_chars=60)
+        if st.button("Check my payments", icon=":material/bolt:", type="primary", disabled=bool(missing or dupes)):
+            with st.spinner("Checking the data, applying the rules and looking for unusual activity..."):
                 try:
                     result = score_dataframe(raw, mapping=mapping, auto_map=False)
                 except (schema.SchemaError, ValueError) as exc:
-                    st.error(f"Could not score this file: {exc}", icon=":material/error:")
+                    st.error(f"Could not check this file: {exc}", icon=":material/error:")
                     return
             ds_id = registry.new_upload_id(name or filename)
             root = registry.UPLOADS / ds_id
@@ -142,17 +143,17 @@ def _upload_tab() -> None:
     with right, st.container(border=True):
         st.markdown("**What you can upload**")
         st.markdown(
-            "- **PaySim-shaped** files (`step, type, amount, nameOrig, oldbalanceOrg, newbalanceOrig, nameDest, "
-            "oldbalanceDest, newbalanceDest`, optional `isFraud`) run through the full medallion pipeline with the "
-            "trained models - or train new ones.\n"
-            "- **Any other transaction table** needs an account, a timestamp and an amount column (any header names: "
-            f"map them). Up to {schema.MAX_UPLOAD_ROWS:,} rows, scored in memory.\n"
-            "- A 0/1 ground-truth column unlocks precision, recall and the Model Lab.\n"
-            "- Files stay on this machine under `data/uploads/`.")
-        st.download_button("PaySim-shaped sample (5,000 rows)", _paysim_sample(), file_name="paysim_sample.csv",
+            "- **Any list of payments** works. It just needs columns for the account, the date and time, and the "
+            f"amount - whatever they are called, you match them up. Up to {schema.MAX_UPLOAD_ROWS:,} rows.\n"
+            "- **PaySim-style files** (the layout of the example data) go through the full process, using the AI "
+            "that is already trained or teaching a new one.\n"
+            "- If your file has a 0/1 column saying which payments **really were fraud**, you also get the accuracy "
+            "results.\n"
+            "- Your files never leave this computer (they are kept in `data/uploads/`).")
+        st.download_button("Example file to try (5,000 payments)", _paysim_sample(), file_name="paysim_sample.csv",
                            mime="text/csv", icon=":material/download:", width="stretch")
     with left:
-        file = st.file_uploader("Transaction file (CSV, TSV or Parquet)", type=["csv", "txt", "tsv", "parquet", "pq"],
+        file = st.file_uploader("Your payments file (CSV, TSV or Parquet)", type=["csv", "txt", "tsv", "parquet", "pq"],
                                 key="up_file")
     if file is None:
         return
@@ -160,7 +161,7 @@ def _upload_tab() -> None:
     try:
         cols = _columns_of(data, file.name)
     except Exception as exc:
-        st.error(f"Could not read the header of **{file.name}**: {exc}", icon=":material/error:")
+        st.error(f"Could not read the column names in **{file.name}**: {exc}", icon=":material/error:")
         return
     if ingest.is_paysim_shaped(cols):
         _paysim_flow(data, file.name, cols)
@@ -169,28 +170,28 @@ def _upload_tab() -> None:
 
 
 def _ingest_tab() -> None:
-    st.markdown(C.panel_title("Ingest a large file from disk", "For files too big to upload: streamed from the "
-                              "project's dataset/ folder, never loaded into memory whole"), unsafe_allow_html=True)
+    st.markdown(C.panel_title("Load a very large file", "For files too big to upload: put them in the project's "
+                              "dataset/ folder and they are read bit by bit"), unsafe_allow_html=True)
     files = sorted(p for p in DATASET_DIR.glob("*") if p.suffix.lower() in (".csv", ".parquet", ".pq", ".tsv"))
     if not files:
-        st.info(f"Place a PaySim-shaped CSV or Parquet file in `{DATASET_DIR.name}/` (e.g. the Kaggle PaySim file) "
-                "and it will appear here.", icon=":material/folder_open:")
+        st.info(f"Put a PaySim-style file in the `{DATASET_DIR.name}/` folder (for example the PaySim file from "
+                "Kaggle) and it will show up here.", icon=":material/folder_open:")
         return
     pick = st.selectbox("File", files, format_func=lambda p: f"{p.name} · {p.stat().st_size / 1e6:,.0f} MB")
     cols = ingest.detect_columns(pick)
     if not ingest.is_paysim_shaped(cols):
-        st.error("This file is not PaySim-shaped. Upload it in the first tab to map its columns.",
+        st.error("This file doesn't have the PaySim layout. Upload it in the first tab to match its columns.",
                  icon=":material/error:")
         return
     c1, c2 = st.columns(2)
-    name = c1.text_input("Dataset name", value=pick.stem[:40], key="ing_name", max_chars=60)
+    name = c1.text_input("Name for this data", value=pick.stem[:40], key="ing_name", max_chars=60)
     labelled = "isFraud" in cols
-    modes = ["Score with the trained models"] + (["Train new models on this file"] if labelled else [])
-    mode = c2.radio("Mode", modes, horizontal=True, key="ing_mode")
-    st.caption("A 6M-row file takes about 8 minutes on a laptop. The page stays responsive in other tabs.")
-    if st.button("Run pipeline", icon=":material/play_arrow:", type="primary"):
+    modes = ["Check it with the existing AI"] + (["Teach a new AI from this file"] if labelled else [])
+    mode = c2.radio("What to do", modes, horizontal=True, key="ing_mode")
+    st.caption("A file with 6 million payments takes a few minutes on a laptop. You can use other tabs meanwhile.")
+    if st.button("Start", icon=":material/play_arrow:", type="primary"):
         ds_id = registry.new_upload_id(name or pick.name)
-        if _run_paysim(pick, ds_id, name or ds_id, "score" if mode.startswith("Score") else "train"):
+        if _run_paysim(pick, ds_id, name or ds_id, "score" if mode.startswith("Check") else "train"):
             _activate(ds_id)
             st.rerun()
 
@@ -198,18 +199,20 @@ def _ingest_tab() -> None:
 def _manage_tab() -> None:
     datasets = registry.discover()
     if not datasets:
-        st.caption("No datasets yet.")
+        st.caption("No data yet.")
         return
     rows = pd.DataFrame([{**d.to_dict(), "pack": d.pack.name} for d in datasets])
     st.dataframe(rows[["id", "name", "kind", "pack", "rows", "has_labels", "large", "created_at"]], hide_index=True,
-                 column_config={"rows": st.column_config.NumberColumn(format="localized"),
-                                "has_labels": st.column_config.CheckboxColumn("Labelled"),
-                                "large": st.column_config.CheckboxColumn("Out-of-core")})
+                 column_config={"id": "ID", "name": "Name", "kind": "Where from", "pack": "Kind of data",
+                                "rows": st.column_config.NumberColumn("Payments", format="localized"),
+                                "has_labels": st.column_config.CheckboxColumn("Known fraud marked"),
+                                "large": st.column_config.CheckboxColumn("Very large"),
+                                "created_at": "Added"})
     uploads = [d for d in datasets if d.kind == "upload"]
     if uploads:
         c1, c2, c3 = st.columns([2, 1.2, 1], vertical_alignment="bottom")
-        victim = c1.selectbox("Remove an uploaded dataset", [d.id for d in uploads], key="del_pick")
-        sure = c2.checkbox("I understand this deletes its files", key="del_sure")
+        victim = c1.selectbox("Remove data you uploaded", [d.id for d in uploads], key="del_pick")
+        sure = c2.checkbox("Yes, delete its files", key="del_sure")
         if c3.button("Delete", icon=":material/delete:", disabled=not sure, width="stretch"):
             registry.delete_upload(victim)
             if st.session_state.get("dataset_id") == victim:
@@ -218,14 +221,14 @@ def _manage_tab() -> None:
             st.rerun()
 
 
-@guarded("Bring your data")
+@guarded("Your Data")
 def render(ctx: Ctx | None) -> None:
-    st.markdown(C.page_hero("Bring your own data",
-                            "Upload a file or ingest a large one from disk. It is validated, scored and evaluated "
-                            "by the same pipeline, then appears in the dataset switcher across every page.",
-                            kicker="Self-service"), unsafe_allow_html=True)
-    t1, t2, t3 = st.tabs([":material/upload_file: Upload a file", ":material/hard_drive: Ingest a large file",
-                          ":material/folder_managed: Your datasets"])
+    st.markdown(C.page_hero("Use your own data",
+                            "Upload a list of payments and it gets checked in exactly the same way as the example "
+                            "data. Then pick it from \"Data to look at\" on any page.",
+                            kicker="Your data"), unsafe_allow_html=True)
+    t1, t2, t3 = st.tabs([":material/upload_file: Upload a file", ":material/hard_drive: Load a very large file",
+                          ":material/folder_managed: Your data"])
     with t1:
         _upload_tab()
     with t2:

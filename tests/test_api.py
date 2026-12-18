@@ -57,7 +57,7 @@ def test_score_ranks_a_drain_above_a_coffee(client):
     body = r.json()
     drain, coffee = body["results"]
     assert body["scored"] == 2 and drain["triage_score"] > coffee["triage_score"]
-    assert "Account Drain" in drain["controls"] and drain["priority"]
+    assert "Account emptied" in drain["controls"] and drain["priority"]
     assert coffee["risk_tier"] == "Low" and coffee["audit_reason"] == ""
     assert 0 <= drain["fraud_probability"] <= 1
 

@@ -221,9 +221,9 @@ def _gold(con, paths: Paths) -> dict:
     return {"rows": n}
 
 
-APPROACHES = [("Incumbent Flag", "incumbent_flag"), ("Static SQL Rules", "rule_flag"),
-              ("Isolation Forest", "ml_flag"), ("Behaviour-only Model", "behaviour_flag"),
-              ("Gradient Boosting", "gb_flag"), ("Combined Triage", "priority_flag")]
+APPROACHES = [("Existing bank flag", "incumbent_flag"), ("Fixed rules", "rule_flag"),
+              ("Unusual-activity detector", "ml_flag"), ("AI model (no balance data)", "behaviour_flag"),
+              ("AI fraud model", "gb_flag"), ("Combined score", "priority_flag")]
 
 
 def _dataset_facts(con, paths: Paths, name: str) -> dict:
@@ -286,20 +286,20 @@ def _evaluate(con, paths: Paths, bundle: ModelBundle, cfg: MobileTriageConfig, r
             comparison.append({"approach": name, "precision": None, "recall": None, "f1": None,
                                "flagged": int(pred.sum()), "true_positives": None, "false_positives": None})
     comp = {r["approach"]: r for r in comparison}
-    rules_q, tri_q = comp["Static SQL Rules"]["flagged"], comp["Combined Triage"]["flagged"]
+    rules_q, tri_q = comp["Fixed rules"]["flagged"], comp["Combined score"]["flagged"]
     hours = (rules_q - tri_q) * cfg.minutes_per_case / 60
     fp_red = None
-    if has_labels and comp["Static SQL Rules"]["false_positives"]:
-        fp_red = round((comp["Static SQL Rules"]["false_positives"] - comp["Combined Triage"]["false_positives"])
-                       / comp["Static SQL Rules"]["false_positives"] * 100, 2)
+    if has_labels and comp["Fixed rules"]["false_positives"]:
+        fp_red = round((comp["Fixed rules"]["false_positives"] - comp["Combined score"]["false_positives"])
+                       / comp["Fixed rules"]["false_positives"] * 100, 2)
     queue = {
         "static_rules_queue": rules_q, "triage_priority_queue": tri_q,
         "queue_reduction_pct": round((rules_q - tri_q) / rules_q * 100, 2) if rules_q else 0.0,
         "false_positive_reduction_pct": fp_red, "minutes_per_case": cfg.minutes_per_case,
         "analyst_hours_saved": round(hours, 1), "cycle_days": round(test_days, 1),
         "analyst_hours_saved_annualized": round(hours * 365 / test_days, 0),
-        "additional_true_anomalies_caught": (comp["Combined Triage"]["true_positives"]
-                                             - comp["Static SQL Rules"]["true_positives"]) if has_labels else None,
+        "additional_true_anomalies_caught": (comp["Combined score"]["true_positives"]
+                                             - comp["Fixed rules"]["true_positives"]) if has_labels else None,
         "fraud_value_intercepted": round(float(amt[(y == 1) & (test["priority_flag"].to_numpy() == 1)].sum()), 2)
         if has_labels else None,
     }
@@ -326,28 +326,29 @@ def _evaluate(con, paths: Paths, bundle: ModelBundle, cfg: MobileTriageConfig, r
                         "split": split, "mode": mode}
     if has_labels and y.sum() > 0:
         evaluation["curves"] = {
-            "Gradient Boosting": E.pr_curve(y, test["ml_fraud_score"]),
-            "Behaviour-only model": E.pr_curve(y, test["ml_behaviour_score"]),
-            "Isolation Forest": E.pr_curve(y, test["ml_anomaly_score"]),
-            "Combined Triage": E.pr_curve(y, test["triage_score"]),
+            "AI fraud model": E.pr_curve(y, test["ml_fraud_score"]),
+            "AI model (no balance data)": E.pr_curve(y, test["ml_behaviour_score"]),
+            "Unusual-activity detector": E.pr_curve(y, test["ml_anomaly_score"]),
+            "Combined score": E.pr_curve(y, test["triage_score"]),
         }
         evaluation["roc"] = {k: E.roc_points(y, test[c]) for k, c in
-                             (("Gradient Boosting", "ml_fraud_score"), ("Behaviour-only model", "ml_behaviour_score"),
-                              ("Isolation Forest", "ml_anomaly_score"), ("Combined Triage", "triage_score"))}
+                             (("AI fraud model", "ml_fraud_score"),
+                              ("AI model (no balance data)", "ml_behaviour_score"),
+                              ("Unusual-activity detector", "ml_anomaly_score"), ("Combined score", "triage_score"))}
         evaluation["calibration"] = {"test": E.calibration(y, test["ml_fraud_prob"])}
         if mode == "train":
             valid = con.execute(f"SELECT ground_truth_anomaly, ml_fraud_prob FROM {s} WHERE split = 'valid'").df()
             if len(valid) and valid["ground_truth_anomaly"].sum() > 0:
                 evaluation["calibration"]["validation"] = E.calibration(valid["ground_truth_anomaly"],
                                                                         valid["ml_fraud_prob"])
-        evaluation["capacity"] = {"Combined Triage": E.capacity_curve(y, test["triage_score"], amt),
-                                  "Gradient Boosting": E.capacity_curve(y, test["ml_fraud_score"], amt),
-                                  "Isolation Forest": E.capacity_curve(y, test["ml_anomaly_score"], amt)}
+        evaluation["capacity"] = {"Combined score": E.capacity_curve(y, test["triage_score"], amt),
+                                  "AI fraud model": E.capacity_curve(y, test["ml_fraud_score"], amt),
+                                  "Unusual-activity detector": E.capacity_curve(y, test["ml_anomaly_score"], amt)}
         evaluation["importance"] = _importance(con, paths, bundle)
         drain = test["rule_account_drain"].to_numpy(int)
         evaluation["ablation"] = {
-            "full_model": {k: evaluation["curves"]["Gradient Boosting"][k] for k in ("average_precision", "roc_auc")},
-            "behaviour_only": {k: evaluation["curves"]["Behaviour-only model"][k]
+            "full_model": {k: evaluation["curves"]["AI fraud model"][k] for k in ("average_precision", "roc_auc")},
+            "behaviour_only": {k: evaluation["curves"]["AI model (no balance data)"][k]
                                for k in ("average_precision", "roc_auc")},
             "drain_rule_alone": {k: v for k, v in E.prf_with_ci(y, drain).items() if k in ("precision", "recall")},
             "prevalence_test": round(float(y.mean()), 6),
@@ -387,8 +388,8 @@ def _importance(con, paths: Paths, bundle: ModelBundle, negatives: int = 60_000)
     if y.sum() == 0 or y.sum() == len(y):
         return {}
     out = {}
-    for name, model, feats in (("Gradient Boosting", bundle.hgb_full, FULL_FEATURES),
-                               ("Behaviour-only model", bundle.hgb_behaviour, BEHAVIOUR_FEATURES)):
+    for name, model, feats in (("AI fraud model", bundle.hgb_full, FULL_FEATURES),
+                               ("AI model (no balance data)", bundle.hgb_behaviour, BEHAVIOUR_FEATURES)):
         r = permutation_importance(model, frame[feats].to_numpy(np.float32), y, scoring="average_precision",
                                    n_repeats=3, random_state=42, n_jobs=1)
         order = np.argsort(-r.importances_mean)
@@ -399,41 +400,51 @@ def _importance(con, paths: Paths, bundle: ModelBundle, negatives: int = 60_000)
 
 def _model_card(paths: Paths, metrics: dict, bundle: ModelBundle) -> None:
     ev, comp = metrics["evaluation"], {r["approach"]: r for r in metrics["comparison"]}
-    lines = [f"# Model card - mobile-money fraud triage (v{bundle.meta.get('model_version', '1.0.0')})", "",
-             f"Generated {metrics['generated_at']} by the PaySim pipeline v{PIPELINE_VERSION}.", "",
-             "## Intended use",
-             "Rank mobile-money transactions for fraud review. Scores support - never replace - an analyst decision.",
-             "", "## Training data",
-             f"- Source: {metrics['dataset']['name']} ({metrics['dataset']['transactions']:,} transactions)"]
+    names = {"train": "Learning days", "valid": "Tuning days", "test": "Test days"}
+    lines = [f"# AI report - mobile money fraud check (version {bundle.meta.get('model_version', '1.0.0')})", "",
+             f"Created {metrics['generated_at']} by the PaySim steps, version {PIPELINE_VERSION}.", "",
+             "## What it is for",
+             "Putting mobile money payments in order of fraud risk so staff review the riskiest first. "
+             "The scores help a person decide - they never replace that decision.",
+             "", "## The data it learned from",
+             f"- Data: {metrics['dataset']['name']} ({metrics['dataset']['transactions']:,} payments)",
+             "- The AI learns on the earliest days, its settings are tuned on the next days, and it is tested on "
+             "the last days, which it has never seen."]
     for k in ("train", "valid", "test"):
         if k in ev["split"]:
             s = ev["split"][k]
-            lines.append(f"- {k}: steps {s['steps'][0]}-{s['steps'][1]} · {s['rows']:,} rows · "
-                         f"{s['frauds']:,} frauds ({s['prevalence']:.3%})")
-    lines += ["", "## Out-of-time test performance", "",
-              "| Approach | Precision | Recall | F1 | Flagged | Value recall |", "|---|---:|---:|---:|---:|---:|"]
+            lines.append(f"- {names[k]}: hours {s['steps'][0]}-{s['steps'][1]} · {s['rows']:,} payments · "
+                         f"{s['frauds']:,} fraud ({s['prevalence']:.3%})")
+    lines += ["", "## Results on the test days", "",
+              "*Alerts that were fraud* = of the payments flagged, the share that really were fraud (precision). "
+              "*Fraud caught* = of all the fraud, the share that was flagged (recall). *Overall score* balances "
+              "the two (F1).", "",
+              "| Approach | Alerts that were fraud | Fraud caught | Overall score | Alerts | Fraud money caught |",
+              "|---|---:|---:|---:|---:|---:|"]
     for r in metrics["comparison"]:
         if r["precision"] is not None:
-            lines.append(f"| {r['approach']} | {r['precision']:.3f} | {r['recall']:.3f} | {r['f1']:.3f} | "
+            lines.append(f"| {r['approach']} | {r['precision']:.1%} | {r['recall']:.1%} | {r['f1']:.3f} | "
                          f"{r['flagged']:,} | {(r.get('value_recall') or 0):.1%} |")
     ab = ev.get("ablation", {})
     if ab:
-        lines += ["", "## Leakage audit",
-                  f"- Full model PR-AUC {ab['full_model']['average_precision']} vs behaviour-only "
-                  f"{ab['behaviour_only']['average_precision']}.",
-                  f"- The account-drain control alone: precision {ab['drain_rule_alone']['precision']}, "
-                  f"recall {ab['drain_rule_alone']['recall']}. PaySim's balance fields make fraud nearly "
-                  "separable; real ledgers will not. Use the behaviour-only figures as the conservative estimate."]
-    beh = comp.get("Behaviour-only Model")
+        lines += ["", "## Why the results look so good",
+                  f"- With balance information the AI scores {ab['full_model']['average_precision']:.4f} out of 1 "
+                  f"(PR-AUC); without it, {ab['behaviour_only']['average_precision']:.4f}.",
+                  f"- The \"account emptied\" rule on its own: {ab['drain_rule_alone']['precision']:.1%} of its "
+                  f"alerts were fraud and it caught {ab['drain_rule_alone']['recall']:.1%} of fraud. In this example "
+                  "data the balances almost give fraud away; real bank data won't. Treat the results without "
+                  "balance information as the realistic estimate."]
+    beh = comp.get("AI model (no balance data)")
     if beh and beh["precision"] is not None:
-        lines += [f"- Behaviour-only model at its validation-chosen threshold: precision {beh['precision']:.3f}, "
-                  f"recall {beh['recall']:.3f}, F1 {beh['f1']:.3f} - the leakage-safe benchmark."]
-    lines += ["", "## Limitations",
-              "- PaySim is simulated; absolute numbers describe the method, not production performance.",
-              f"- Fraud prevalence shifts {ev.get('prior_shift', 'n/a')}x between train and test windows; "
-              "probabilities are calibrated to the training prior.",
-              "- Recipient features use only past and same-hour activity; no future information is used.",
-              f"- Combined triage reviews {comp['Combined Triage']['flagged']:,} cases in the test window."]
+        lines += [f"- The AI without balance information: {beh['precision']:.1%} of its alerts were fraud and it "
+                  f"caught {beh['recall']:.1%} of fraud (overall score {beh['f1']:.3f}) - the cautious benchmark."]
+    lines += ["", "## Things to keep in mind",
+              "- PaySim is made-up example data; the numbers show how the method works, not how it would do at a "
+              "real bank.",
+              f"- There was {ev.get('prior_shift', 'n/a')}x more fraud in the test days than the learning days; "
+              "the AI's chances are tuned to the learning days.",
+              "- Information about the receiver only uses earlier payments (and the same hour), never the future.",
+              f"- The combined score sends {comp['Combined score']['flagged']:,} cases for review in the test days."]
     (paths.models / "MODEL_CARD.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

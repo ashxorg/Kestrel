@@ -135,7 +135,7 @@ class TestBriefingCaveats:
         assert any("no fraud labels" in c for c in llm.metric_caveats({"has_labels": False}))
 
     def test_fallback_briefing_includes_a_caveat(self, metrics):
-        assert "Caveat:" in llm.fallback_briefing(metrics)
+        assert "Watch out:" in llm.fallback_briefing(metrics)
 
     def test_facts_carry_caveats(self, metrics):
         assert llm.metrics_facts(metrics)["caveats"]

@@ -205,9 +205,9 @@ class TestTriageScoring:
         assert exc["audit_reason"].str.len().gt(20).all()
         assert (scored.loc[scored["is_exception"] == 0, "audit_reason"] == "").all()
         struct = scored[(scored["rule_structuring"] == 1)]
-        assert struct["audit_reason"].str.contains("Structuring control").all()
+        assert struct["audit_reason"].str.contains("Split payments:").all()
         ml_only = exc[exc["rule_flag"] == 0]
-        assert ml_only["audit_reason"].str.contains("No static control fired").all()
+        assert ml_only["audit_reason"].str.contains("No rule was broken").all()
 
 
 # --------------------------------------------------------------------------- #
@@ -227,7 +227,7 @@ class TestOutputs:
     def test_metrics_json_structure(self, pipeline_run):
         m = json.loads((pipeline_run["dir"] / "metrics.json").read_text())
         assert [r["approach"] for r in m["comparison"]] == [
-            "Static SQL Rules", "Isolation Forest", "Combined Triage"]
+            "Fixed rules", "Unusual-activity detector", "Combined score"]
         for row in m["comparison"]:
             assert 0 <= row["precision"] <= 1 and 0 <= row["recall"] <= 1
             assert row["flagged"] > 0
@@ -236,7 +236,7 @@ class TestOutputs:
 
     def test_combined_triage_beats_static_rules(self, metrics):
         comp = {r["approach"]: r for r in metrics["comparison"]}
-        rules_m, combined = comp["Static SQL Rules"], comp["Combined Triage"]
+        rules_m, combined = comp["Fixed rules"], comp["Combined score"]
         assert combined["precision"] > rules_m["precision"]
         assert combined["f1"] > rules_m["f1"]
         assert combined["recall"] >= rules_m["recall"]
@@ -288,7 +288,7 @@ class TestHardeningRegressions:
         last = scored.iloc[-1]
         assert last["rule_amount_outlier"] == 1
         assert last["rule_severity"] == 90  # +Inf ratio caps at max amount severity
-        assert "$0.00 30-day account average" in last["audit_reason"]
+        assert "usually spends nothing" in last["audit_reason"]
 
     def test_normalize_scores_is_nan_safe(self):
         out = model.normalize_scores(np.array([1.0, np.nan, np.inf, 3.0, -np.inf]))

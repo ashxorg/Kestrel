@@ -1,4 +1,4 @@
-"""Investigate: plain-English questions -> validated spec -> audited DuckDB SQL over the full ledger."""
+"""Ask a Question: plain-English questions -> checked search -> the exact database query, shown for audit."""
 
 from __future__ import annotations
 
@@ -37,17 +37,18 @@ def queue_columns(ctx: Ctx) -> list[str]:
 
 def column_config(ctx: Ctx) -> dict:
     return {
-        "txn_id": "Txn ID", "risk_tier": st.column_config.TextColumn("Tier", width="small"),
-        "triage_score": st.column_config.ProgressColumn("Triage", min_value=0, max_value=100, format="%.0f"),
-        "account_id": "Account" if ctx.pack.key == "retail" else "Payer", "counterparty_id": "Recipient",
+        "txn_id": "Payment ID", "risk_tier": st.column_config.TextColumn("Risk level", width="small"),
+        "triage_score": st.column_config.ProgressColumn("Risk score", min_value=0, max_value=100, format="%.0f"),
+        "account_id": "Account" if ctx.pack.key == "retail" else "Sender", "counterparty_id": "Receiver",
         "amount": st.column_config.NumberColumn("Amount", format="dollar"),
-        "rules_triggered": "Controls", "audit_reason": st.column_config.TextColumn("Audit rationale", width="large"),
-        "ml_anomaly_score": st.column_config.NumberColumn("IForest", format="%.0f"),
-        "ml_fraud_score": st.column_config.NumberColumn("Fraud model", format="%.0f"),
-        "ml_behaviour_score": st.column_config.NumberColumn("Behaviour", format="%.0f"),
-        "timestamp": st.column_config.DatetimeColumn("Timestamp", format="YYYY-MM-DD HH:mm"),
-        "merchant_category": ctx.pack.category_label, "channel": "Channel", "country": "Country",
-        "ground_truth_anomaly": st.column_config.CheckboxColumn("Ground truth"), "anomaly_type": "Type",
+        "rules_triggered": "Rules broken", "audit_reason": st.column_config.TextColumn("Why it was flagged",
+                                                                                         width="large"),
+        "ml_anomaly_score": st.column_config.NumberColumn("Unusual activity", format="%.0f"),
+        "ml_fraud_score": st.column_config.NumberColumn("AI fraud score", format="%.0f"),
+        "ml_behaviour_score": st.column_config.NumberColumn("AI score (no balances)", format="%.0f"),
+        "timestamp": st.column_config.DatetimeColumn("When", format="YYYY-MM-DD HH:mm"),
+        "merchant_category": ctx.pack.category_label, "channel": "How paid", "country": "Country",
+        "ground_truth_anomaly": st.column_config.CheckboxColumn("Known fraud"), "anomaly_type": "Kind of fraud",
     }
 
 
@@ -68,27 +69,28 @@ def _filter_result(ctx: Ctx, result: Q.QueryResult) -> None:
     left, right = st.columns([7, 3], gap="medium")
     y_col, y_label = ctx.scatter_y
     with left, st.container(border=True):
-        st.markdown(C.panel_title("Matches in context", "Matching transactions highlighted against the exception set"),
+        st.markdown(C.panel_title("Where the matches sit", "Matching payments highlighted among all flagged payments"),
                     unsafe_allow_html=True)
         context = pd.concat([ctx.frame[ctx.frame["is_exception"] == 1], frame]).drop_duplicates("txn_id")
         context["risk_tier"] = context["risk_tier"].astype(str)
         st.plotly_chart(charts.scatter_amount_vs_ml(context, P, highlight=ids, y_col=y_col, y_label=y_label),
                         key="inv_scatter", config=PLOT)
     with right, st.container(border=True):
-        st.markdown(C.panel_title("Result profile", f"{result.total_matches or len(frame):,} matches in the ledger"),
+        st.markdown(C.panel_title("What was found", f"{result.total_matches or len(frame):,} matching payments"),
                     unsafe_allow_html=True)
         counts = frame["risk_tier"].astype(str).value_counts().reindex(theme.TIER_ORDER, fill_value=0)
         st.markdown(C.tier_counts(counts.to_dict()), unsafe_allow_html=True)
-        st.markdown(C.stat_rows([("Exposure (shown rows)", f"${frame['amount'].sum():,.0f}"),
+        st.markdown(C.stat_rows([("Money involved (rows shown)", f"${frame['amount'].sum():,.0f}"),
                                  (f"{ctx.pack.entity_label}s", f"{frame[ent].nunique():,}"),
-                                 ("Mean triage", f"{frame['triage_score'].mean():.0f}")]), unsafe_allow_html=True)
-        if st.button(f"Send {len(ids):,} matches to the queue", icon=":material/playlist_add_check:", width="stretch",
-                     type="primary"):
+                                 ("Average risk score", f"{frame['triage_score'].mean():.0f}")]),
+                    unsafe_allow_html=True)
+        if st.button(f"Add {len(ids):,} matches to the Review List", icon=":material/playlist_add_check:",
+                     width="stretch", type="primary"):
             st.session_state["selected_txns"] = list(result.matched_txn_ids)
             st.session_state["_last_pick"] = None
-            st.toast("Matches selected - open the Case Queue.", icon=":material/check:")
+            st.toast("Added - open the Review List to see them.", icon=":material/check:")
         top = frame.iloc[0]
-        if st.button(f"Open {top[ent]} in Entity 360", icon=":material/person_search:", width="stretch"):
+        if st.button(f"Look up {top[ent]}", icon=":material/person_search:", width="stretch"):
             st.session_state["deep_entity"], st.session_state["deep_txn"] = top[ent], top["txn_id"]
             st.switch_page(st.session_state["_pages"]["entity"])
 
@@ -98,7 +100,7 @@ def _filter_result(ctx: Ctx, result: Q.QueryResult) -> None:
     st.dataframe(shown.style.map(_tier_style(P), subset=["risk_tier"]), hide_index=True, height=420,
                  column_config=column_config(ctx))
     if (result.total_matches or 0) > len(shown):
-        st.caption(f"Showing the top {len(shown):,} of {result.total_matches:,} matches by triage score.")
+        st.caption(f"Showing the {len(shown):,} riskiest of {result.total_matches:,} matches.")
     st.download_button("Download matches (CSV)", frame.to_csv(index=False).encode("utf-8"),
                        file_name="investigation_matches.csv", mime="text/csv", icon=":material/download:")
 
@@ -114,16 +116,17 @@ def _accounts_result(ctx: Ctx, result: Q.QueryResult) -> None:
         st.markdown(C.panel_title(f"Top {ctx.pack.entity_label.lower()}s by {label}"), unsafe_allow_html=True)
         st.plotly_chart(charts.top_accounts_bar(frame, col, label.capitalize(), ctx.P, entity_col=ent), config=PLOT)
     with right, st.container(border=True):
-        st.markdown(C.panel_title(f"{ctx.pack.entity_label}s", "Open one in Entity 360"), unsafe_allow_html=True)
+        st.markdown(C.panel_title(f"{ctx.pack.entity_label}s", "Pick one to look it up"), unsafe_allow_html=True)
         aliases = {c.alias: c.label for c in ctx.pack.controls}
         cfg = {c: aliases.get(c, _human(c)) for c in frame.columns}
-        cfg.update({ent: ctx.pack.entity_label, "priority_cases": "Critical/High",
+        cfg.update({ent: ctx.pack.entity_label, "priority_cases": "High-risk payments", "transactions": "Payments",
+                    "exceptions": "Flagged",
                     "max_triage": st.column_config.ProgressColumn("Peak triage", min_value=0, max_value=100,
                                                                   format="%.0f"),
                     "total_amount": st.column_config.NumberColumn("Volume", format="dollar")})
         st.dataframe(frame, hide_index=True, height=360, column_config=cfg)
         pick = st.selectbox(ctx.pack.entity_label, frame[ent].tolist(), key="inv_acct_pick")
-        if st.button("Open in Entity 360", icon=":material/person_search:", width="stretch"):
+        if st.button("Look up this account", icon=":material/person_search:", width="stretch"):
             st.session_state["deep_entity"] = pick
             st.session_state.pop("deep_txn", None)
             st.switch_page(st.session_state["_pages"]["entity"])
@@ -137,49 +140,51 @@ def _compare_result(ctx: Ctx, result: Q.QueryResult) -> None:
     else:
         frame["precision"] = frame["recall"] = frame["f1"] = None
     with st.container(border=True):
-        st.markdown(C.panel_title("Approach comparison", "Recomputed live over the prompt's scope"),
+        st.markdown(C.panel_title("How the approaches compare",
+                                  "Worked out just now for the payments in your question"),
                     unsafe_allow_html=True)
         records = frame.astype(object).where(frame.notna(), None).to_dict("records")
         st.plotly_chart(charts.benchmark_chart({"comparison": records}, ctx.P), key="inv_bench", config=PLOT)
         cfg = {c: _human(c) for c in frame.columns}
-        cfg.update({c: st.column_config.NumberColumn(c.capitalize() if c != "f1" else "F1", format="%.3f")
-                    for c in ("precision", "recall", "f1")})
+        cfg.update({"approach": "Approach", "flagged": st.column_config.NumberColumn("Alerts", format="localized"),
+                    "precision": st.column_config.NumberColumn("Alerts that were fraud", format="percent"),
+                    "recall": st.column_config.NumberColumn("Fraud caught", format="percent"),
+                    "f1": st.column_config.NumberColumn("Overall score", format="%.2f")})
         st.dataframe(frame, hide_index=True, column_config=cfg)
 
 
-@guarded("Investigate")
+@guarded("Ask a Question")
 def render(ctx: Ctx) -> None:
-    st.markdown(C.page_hero("Ask the ledger",
-                            "Plain-English questions compile to a validated query spec and the exact DuckDB SQL that "
-                            f"ran over all {ctx.metrics.get('dataset', {}).get('transactions', 0):,} transactions. "
-                            "The prompt is never executed as SQL.", kicker="Investigate"), unsafe_allow_html=True)
+    st.markdown(C.page_hero("Ask a question",
+                            "Type a question in everyday words and get the answer from all "
+                            f"{ctx.metrics.get('dataset', {}).get('transactions', 0):,} payments - with a short "
+                            "summary, a chart and the list of matching payments.", kicker="Search"),
+                unsafe_allow_html=True)
     status = llm.status()
     with st.form("inv_form", border=False):
         c1, c2, c3 = st.columns([6, 1.6, 1], vertical_alignment="bottom")
-        c1.text_input("Investigation prompt", key="inv_prompt", max_chars=llm.MAX_PROMPT_CHARS,
+        c1.text_input("Your question", key="inv_prompt", max_chars=llm.MAX_PROMPT_CHARS,
                       placeholder=f"e.g. {Q.example_prompts(ctx.pack)[0]}", label_visibility="collapsed")
-        use_ai = c2.toggle("Local AI assist", value=status.available, disabled=not status.available, key="inv_ai",
-                           help=("The deterministic parser answers every prompt it understands instantly; "
-                                 f"{status.model or 'the local model'} handles the rest. " if status.available
-                                 else status.detail))
-        c3.form_submit_button("Run", icon=":material/search:", type="primary", width="stretch")
+        use_ai = c2.toggle("AI help", value=status.available, disabled=not status.available, key="inv_ai",
+                           help=("Most questions are understood instantly. For unusual wording, the AI running on "
+                                 "this computer helps out." if status.available else status.detail))
+        c3.form_submit_button("Search", icon=":material/search:", type="primary", width="stretch")
     st.pills("Examples", Q.example_prompts(ctx.pack), key="inv_chip", on_change=_use_example,
              label_visibility="collapsed")
 
     prompt = (st.session_state.get("inv_prompt") or "").strip()
     if not prompt:
-        st.markdown(C.empty_state("Ask a question in plain English or pick an example. Results become live filters, "
-                                  "an executive summary and the exact SQL that ran."), unsafe_allow_html=True)
+        st.markdown(C.empty_state("Type a question or click one of the examples above."), unsafe_allow_html=True)
         return
-    with st.spinner("Interpreting..." if not use_ai else "Interpreting (local model if needed)..."):
+    with st.spinner("Understanding your question..."):
         interp = _interpret(prompt, bool(use_ai), ctx.pack.key)
     source = ctx.source if ctx.is_large else ctx.frame
-    with st.spinner("Querying the ledger..."):
+    with st.spinner("Searching the payments..."):
         result = Q.run_query(source, interp.spec, ctx.pack, max_rows=MAX_ROWS if ctx.is_large else None)
-    engine = f"Local AI · {status.model}" if interp.source == "llm" else "Deterministic parser"
-    filters = Q.describe_spec(result.spec, ctx.pack) or ["No filters recognised - showing the full ledger"]
-    st.markdown(C.chips([f"Interpreter: {engine}"], cls="accent") + C.chips(filters, cls=""), unsafe_allow_html=True)
-    st.markdown(C.callout("Executive summary", result.summary), unsafe_allow_html=True)
+    engine = f"Understood with AI help ({status.model})" if interp.source == "llm" else "Understood instantly"
+    filters = Q.describe_spec(result.spec, ctx.pack) or ["Didn't spot any filters - showing all payments"]
+    st.markdown(C.chips([engine], cls="accent") + C.chips(filters, cls=""), unsafe_allow_html=True)
+    st.markdown(C.callout("Summary", result.summary), unsafe_allow_html=True)
 
     if result.kind == "filter" and not result.frame.empty:
         _filter_result(ctx, result)
@@ -188,6 +193,6 @@ def render(ctx: Ctx) -> None:
     elif result.kind == "compare" and not result.frame.empty:
         _compare_result(ctx, result)
 
-    with st.expander("Executed SQL (DuckDB)", expanded=False, icon=":material/code:"):
+    with st.expander("For technical readers: the database query that ran", expanded=False, icon=":material/code:"):
         st.code(result.sql, language="sql")
-        st.caption(interp.detail + " The prompt is parsed into a whitelisted spec and compiled with escaped literals.")
+        st.caption("Your words are never run directly - they are turned into a safe, checked search first.")

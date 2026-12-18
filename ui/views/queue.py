@@ -1,4 +1,4 @@
-"""Case queue: the prioritised exception worklist with rationale, export and AI case narratives."""
+"""Review List: flagged payments, riskiest first, with reasons, export and AI-written case notes."""
 
 from __future__ import annotations
 
@@ -14,34 +14,35 @@ from ui.views.investigate import column_config, queue_columns
 def narrative_panel(ctx: Ctx, row: dict, key: str) -> None:
     """Case narrative for one transaction: streamed from the local model, or the deterministic template."""
     status = llm.status()
-    label = f"Draft case narrative with {status.model}" if status.available else "Draft case narrative (template)"
+    label = f"Write a case note with AI ({status.model})" if status.available else "Write a case note"
     if st.button(label, icon=":material/auto_awesome:", key=f"narr_{key}", type="secondary"):
         with st.container(border=True):
             out, source = llm.narrate_case(row, ctx.pack, stream=True)
             if source == "llm":
-                st.caption(f":material/memory: Generated locally by {status.model} from the case facts only")
+                st.caption(f":material/memory: Written on this computer by {status.model}, using only this "
+                           "payment's facts")
                 try:
                     st.write_stream(out)
                 except Exception:  # model stopped mid-stream: fall back without losing the case
                     st.markdown(llm.fallback_case_narrative(row, ctx.pack))
             else:
-                st.caption(":material/description: Deterministic template (local model offline)")
+                st.caption(":material/description: Standard wording (the AI assistant is off)")
                 st.markdown(out)
 
 
-@guarded("Case Queue")
+@guarded("Review List")
 def render(ctx: Ctx) -> None:
-    st.markdown(C.page_hero("Case queue",
-                            "Every exception ranked by triage score with a plain-English audit rationale. Select a row "
-                            "to open it, draft a case narrative, or export the worklist.", kicker="Operations"),
+    st.markdown(C.page_hero("Review list",
+                            "Every flagged payment, riskiest first, with the reason it was flagged. Click a row to see "
+                            "it in detail, get a written case note, or download the list.", kicker="Daily work"),
                 unsafe_allow_html=True)
     sel = selected_ids()
     c1, c2, c3 = st.columns([3, 2, 1.2], vertical_alignment="bottom")
-    text_q = c1.text_input("Search audit rationale", placeholder="e.g. drain, mule, structuring, off-hours",
+    text_q = c1.text_input("Search the reasons", placeholder="e.g. emptied, mule, split, outside normal hours",
                            key="q_text")
     only_sel = c2.toggle(f"Only my selection ({len(sel):,})", value=bool(sel), disabled=not sel, key="q_only_sel")
-    show_gt = c3.toggle("Ground truth", value=False, disabled=not ctx.has_labels, key="q_gt",
-                        help="Validation label; not available in production.")
+    show_gt = c3.toggle("Show known fraud", value=False, disabled=not ctx.has_labels, key="q_gt",
+                        help="Whether the payment really was fraud. Only test data has this; real life does not.")
     q = ctx.view
     if only_sel and sel:
         q = q[q["txn_id"].isin(sel)]
@@ -49,14 +50,14 @@ def render(ctx: Ctx) -> None:
         q = q[q["audit_reason"].str.contains(text_q.strip(), case=False, regex=False)]
 
     counts = q["risk_tier"].value_counts().reindex(theme.TIER_ORDER, fill_value=0)
-    st.markdown(f"<div class='chips'><span class='pill accent'>{len(q):,} exceptions</span>"
+    st.markdown(f"<div class='chips'><span class='pill accent'>{len(q):,} flagged payments</span>"
                 + "".join(f"<span style='margin-right:6px'>{C.tier_badge(t)} {n:,}</span>"
                           for t, n in counts.items() if n) + "</div>", unsafe_allow_html=True)
     if ctx.is_large:
-        st.caption(":material/info: Large ledger: the queue holds every Critical/High case plus the top Medium cases "
-                   "and samples. Use Investigate to query all rows.")
+        st.caption(":material/info: This is a big dataset, so the list holds every Critical and High case plus the "
+                   "riskiest Medium ones. Use Ask a Question to search all payments.")
     if q.empty:
-        st.markdown(C.empty_state("No exceptions match. Clear the search or relax the sidebar filters."),
+        st.markdown(C.empty_state("Nothing matches. Clear the search or loosen the filters on the left."),
                     unsafe_allow_html=True)
         return
     cols = [c for c in queue_columns(ctx) if c in q.columns]
@@ -68,8 +69,8 @@ def render(ctx: Ctx) -> None:
     event = st.dataframe(table, hide_index=True, height=520, on_select="rerun", selection_mode="single-row",
                          key="queue_df", column_config=column_config(ctx))
     if len(q) > len(table):
-        st.caption(f"Showing the top {len(table):,} of {len(q):,} exceptions; the export contains all of them.")
-    st.download_button("Download case queue (CSV)", q[cols].to_csv(index=False).encode("utf-8"),
+        st.caption(f"Showing the {len(table):,} riskiest of {len(q):,}; the download has all of them.")
+    st.download_button("Download the list (CSV)", q[cols].to_csv(index=False).encode("utf-8"),
                        file_name="case_queue.csv", mime="text/csv", type="primary", icon=":material/download:")
 
     rows = event.selection.rows if event else []
@@ -80,8 +81,8 @@ def render(ctx: Ctx) -> None:
         with st.container(border=True):
             a, b = st.columns([3, 1], vertical_alignment="center")
             a.markdown(f"{C.tier_badge(r['risk_tier'])} &nbsp; **{r['txn_id']}** · ${r['amount']:,.2f} · "
-                       f"triage **{r['triage_score']:.0f}**", unsafe_allow_html=True)
-            if b.button(f"Open {r[ent]} in Entity 360", icon=":material/person_search:", width="stretch"):
+                       f"risk score **{r['triage_score']:.0f}**", unsafe_allow_html=True)
+            if b.button(f"Look up {r[ent]}", icon=":material/person_search:", width="stretch"):
                 st.switch_page(st.session_state["_pages"]["entity"])
-            st.markdown(C.reason_box(r["audit_reason"] or "No exception rationale."), unsafe_allow_html=True)
+            st.markdown(C.reason_box(r["audit_reason"] or "No reason recorded."), unsafe_allow_html=True)
             narrative_panel(ctx, r.to_dict(), "queue")

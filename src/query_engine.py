@@ -3,10 +3,10 @@ Natural-language investigation queries -> transparent DuckDB SQL.
 
 A deterministic, dependency-free parser turns analyst prompts such as
 
-    "show critical structuring above $9k"
-    "foreign accounts with triage > 80"
-    "top 10 accounts by velocity spikes"
-    "compare rules vs ML recall"
+    "critical split payments above $9k"
+    "payments abroad with risk score > 80"
+    "top 10 accounts by payment bursts"
+    "compare rules vs AI"
 
 into a typed `QuerySpec`, which is compiled to a SQL statement and executed by
 DuckDB against the scored transactions. The SQL shown to the user is *exactly*
@@ -35,7 +35,7 @@ import pandas as pd
 from src.packs import RETAIL, Pack
 
 TIERS = ["Critical", "High", "Medium", "Low"]
-_META_RULES = {"ml_only": "ML-only escalations", "any_rule": "any rule hit"}
+_META_RULES = {"ml_only": "flagged by AI only", "any_rule": "any rule broken"}
 
 
 def rule_keys(pack: Pack = RETAIL) -> dict[str, str]:
@@ -45,7 +45,7 @@ def rule_keys(pack: Pack = RETAIL) -> dict[str, str]:
 def rule_names(pack: Pack = RETAIL) -> dict[str, str]:
     names = {c.key: c.rank_label for c in pack.controls}
     if pack.key == "retail":
-        names["structuring"] = "structuring"
+        names["structuring"] = "split payments"
     return {**names, **_META_RULES}
 
 
@@ -56,11 +56,11 @@ def numeric_fields(pack: Pack = RETAIL) -> dict[str, str]:
 def rank_metrics(pack: Pack = RETAIL) -> dict[str, tuple[str, str]]:
     metrics = {c.key: (f"SUM({c.column})", c.rank_label) for c in pack.controls}
     metrics.update({
-        "rule_hits": ("SUM(rule_count)", "rule hits"),
-        "exceptions": ("SUM(is_exception)", "exceptions"),
+        "rule_hits": ("SUM(rule_count)", "rules broken"),
+        "exceptions": ("SUM(is_exception)", "flagged payments"),
         "priority": ("SUM(priority_flag)", "Critical/High cases"),
-        "triage": ("MAX(triage_score)", "peak triage score"),
-        "amount": ("SUM(amount)", "total amount"),
+        "triage": ("MAX(triage_score)", "highest risk score"),
+        "amount": ("SUM(amount)", "total money"),
     })
     return metrics
 
@@ -80,25 +80,25 @@ COUNTRY_NAMES = {
     "uk": "GB", "united kingdom": "GB", "britain": "GB", "france": "FR", "mexico": "MX",
     "italy": "IT", "japan": "JP", "germany": "DE",
 }
-NO_MATCH_NOTE = "No filters recognised in the prompt: showing the highest-risk exceptions."
+NO_MATCH_NOTE = "I couldn't pick out what to search for, so here are the riskiest flagged payments."
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 MAX_TOP_N, MAX_LIMIT = 1_000, 5_000
 
 EXAMPLE_PROMPTS = [
-    "show critical structuring above $9k",
-    "foreign accounts with triage > 80",
-    "top 10 accounts by velocity spikes",
-    "compare rules vs ML recall",
-    "ML-only escalations in KY or PA at night",
-    "false positives from the amount outlier rule",
+    "critical split payments above $9k",
+    "payments abroad with risk score > 80",
+    "top 10 accounts by payment bursts",
+    "compare rules vs AI",
+    "AI-only alerts in KY or PA at night",
+    "false alarms from the unusually large amount rule",
 ]
 MOBILE_EXAMPLE_PROMPTS = [
     "critical transfers above $1m",
-    "top 10 recipients by mule fan-in",
-    "compare rules vs ML recall",
-    "account drains missed by triage",
-    "cash-outs where the recipient was not credited",
-    "ML-only escalations at night",
+    "top 10 recipients by money-mule alerts",
+    "compare rules vs AI",
+    "emptied accounts that were missed",
+    "withdrawals where the money never arrived",
+    "AI-only alerts at night",
 ]
 
 
@@ -250,15 +250,16 @@ def parse_prompt(prompt: str, pack: Pack = RETAIL) -> QuerySpec:
     spec = QuerySpec()
     text = " " + _words_to_digits((prompt or "").strip()) + " "
     if not text.strip():
-        spec.notes.append("Empty prompt: showing the highest-risk exceptions.")
+        spec.notes.append("Empty question: here are the riskiest flagged payments.")
         spec.exceptions_only = True
         return spec
     low = text.lower()
 
     # --- intent: compare -----------------------------------------------------
-    if re.search(r"\b(compare|comparison|versus|vs\.?|benchmark)\b", low) or (
-            re.search(r"\b(precision|recall|f1)\b", low)
-            and re.search(r"\b(rules?|ml|model|isolation|triage)\b", low)):
+    if re.search(r"\b(compare|comparison|versus|vs\.?|benchmark|which (?:approach|method) (?:works|is) best)\b",
+                 low) or (
+            re.search(r"\b(precision|recall|f1|accuracy|accurate|fraud caught)\b", low)
+            and re.search(r"\b(rules?|ml|ai|model|isolation|triage|approach(?:es)?)\b", low)):
         spec.intent = "compare"
 
     # --- identifiers first (they contain digits) ------------------------------
@@ -304,7 +305,8 @@ def parse_prompt(prompt: str, pack: Pack = RETAIL) -> QuerySpec:
     # --- numeric conditions: triage / ML score before plain amounts -------------
     for key, field_pat in (("triage", r"(?:triage(?:\s+score)?|risk\s+score|priority\s+score)"),
                            ("ml", r"(?:ml(?:\s+anomaly)?(?:\s+score)?|anomaly\s+score|model\s+score"
-                                  r"|isolation\s+forest\s+score)")):
+                                  r"|isolation\s+forest\s+score|ai(?:\s+fraud)?\s+score"
+                                  r"|unusual(?:[- ]activity)?\s+score)")):
         matches, text = _consume(
             rf"\b{field_pat}\s*(?:is\s+)?(?:between\s+)(\d+(?:\.\d+)?)\s*(?:and|-|to)\s*(\d+(?:\.\d+)?)", text)
         for m in matches:
@@ -337,7 +339,8 @@ def parse_prompt(prompt: str, pack: Pack = RETAIL) -> QuerySpec:
 
     # --- controls -------------------------------------------------------------------
     rank_words = {c.key: c.pattern for c in pack.controls}
-    if re.search(r"\b(ml[- ]only|model[- ]only|no rules?|missed by (?:the )?rules|ml escalat\w*)", low):
+    if re.search(r"\b(ml[- ]only|model[- ]only|ai[- ]only|only (?:the )?ai|no rules?|missed by (?:the )?rules"
+                 r"|ml escalat\w*)", low):
         spec.rules.append("ml_only")
     for key, pat in rank_words.items():
         if re.search(rf"\b(?:{pat})", low) and not (spec.intent == "top_accounts" and spec.rank_by == key):
@@ -368,7 +371,7 @@ def parse_prompt(prompt: str, pack: Pack = RETAIL) -> QuerySpec:
         spec.off_hours = True
 
     # --- ground-truth views ------------------------------------------------------------------
-    if re.search(r"\bfalse[- ]positives?\b", low):
+    if re.search(r"\bfalse[- ](?:positives?|alarms?)\b", low):
         spec.label = "false_positive"
     elif re.search(r"\b(missed|false[- ]negatives?|slipped through)\b", low):
         spec.label = "missed"
@@ -389,13 +392,14 @@ def parse_prompt(prompt: str, pack: Pack = RETAIL) -> QuerySpec:
         spec.exceptions_only = True
     for fld, op, val in spec.conditions:
         if fld in ("triage", "ml") and (val > 100 or val < 0):
-            spec.notes.append(f"{fld} scores are bounded 0-100; '{op} {val:g}' is outside that range.")
+            name = {"triage": "Risk", "ml": "AI"}[fld]
+            spec.notes.append(f"{name} scores go from 0 to 100 (bounded 0-100), so '{op} {val:g}' can't match.")
     return spec
 
 
 def understood(spec: QuerySpec) -> bool:
     """False when the parser fell back to its default view (it recognised nothing)."""
-    return NO_MATCH_NOTE not in spec.notes and not any(n.startswith("Empty prompt") for n in spec.notes)
+    return NO_MATCH_NOTE not in spec.notes and not any(n.startswith("Empty question") for n in spec.notes)
 
 
 def _rank_metric(clause: str, pack: Pack = RETAIL) -> str:
@@ -405,7 +409,7 @@ def _rank_metric(clause: str, pack: Pack = RETAIL) -> str:
                 else tuple((ctl.key, ctl.pattern) for ctl in pack.controls))
     for key, pat in (*controls, ("rule_hits", r"rule"),
                      ("priority", r"priority|critical"), ("exceptions", r"exception|alert|flag"),
-                     ("amount", r"amount|value|volume|spend|dollar"), ("triage", r"triage|risk|score")):
+                     ("amount", r"amount|value|volume|spend|dollar|money"), ("triage", r"triage|risk|score")):
         if re.search(pat, c):
             return key
     return "triage"
@@ -435,7 +439,7 @@ def _where(spec: QuerySpec, has_labels: bool, pack: Pack = RETAIL,
     def available(col: str, what: str) -> bool:
         if columns is None or col in columns:
             return True
-        note = f"{what} filters ignored: this dataset has no `{col}` column."
+        note = f"The {what.lower()} part was skipped: this data has no `{col}` column."
         if note not in spec.notes:
             spec.notes.append(note)
         return False
@@ -457,11 +461,11 @@ def _where(spec: QuerySpec, has_labels: bool, pack: Pack = RETAIL,
     fields = numeric_fields(pack)
     for fld, op, val in spec.conditions:
         w.append(f"{fields[fld]} {op} {_sql_num(val)}")
-    if spec.foreign is not None and available("is_foreign", "Foreign/domestic"):
+    if spec.foreign is not None and available("is_foreign", "Abroad/home"):
         w.append(f"is_foreign = {int(spec.foreign)}")
     if spec.countries and available("country", "Country"):
         w.append("country IN (" + ", ".join(_lit(c) for c in spec.countries) + ")")
-    if spec.channels and available("channel", "Channel"):
+    if spec.channels and available("channel", "How paid"):
         w.append("channel IN (" + ", ".join(_lit(c) for c in spec.channels) + ")")
     if spec.categories and available("merchant_category", pack.category_label):
         w.append("merchant_category IN (" + ", ".join(_lit(c) for c in spec.categories) + ")")
@@ -488,9 +492,9 @@ def _where(spec: QuerySpec, has_labels: bool, pack: Pack = RETAIL,
 
 
 def compare_approaches(pack: Pack = RETAIL, columns: set[str] | None = None) -> list[tuple[str, str]]:
-    approaches = [("Incumbent Flag", "incumbent_flag"), ("Static SQL Rules", "rule_flag"),
-                  ("Isolation Forest", "ml_flag"), ("Gradient Boosting", "gb_flag"),
-                  ("Combined Triage", "priority_flag")]
+    approaches = [("Existing bank flag", "incumbent_flag"), ("Fixed rules", "rule_flag"),
+                  ("Unusual-activity detector", "ml_flag"), ("AI fraud model", "gb_flag"),
+                  ("Combined score", "priority_flag")]
     if pack.key == "retail":
         approaches = [a for a in approaches if a[1] in ("rule_flag", "ml_flag", "priority_flag")]
     return [a for a in approaches if columns is None or a[1] in columns]
@@ -580,7 +584,8 @@ def run_query(source: Source, spec: QuerySpec | str, pack: Pack = RETAIL,
         columns = {r[0] for r in con.execute("DESCRIBE scored").fetchall()}
         has_labels = "ground_truth_anomaly" in columns
         if spec.label and not has_labels:
-            spec.notes.append("Ground-truth filters ignored: this dataset has no labels.")
+            spec.notes.append("The real-fraud part was skipped: this data has no labels saying which payments "
+                              "were really fraud.")
         sql = to_sql(spec, has_labels, pack=pack, columns=columns, max_rows=max_rows)
         frame = con.execute(sql).df()
         total = None
@@ -627,35 +632,35 @@ def _summarise_filter(con, frame: pd.DataFrame, spec: QuerySpec, stats: dict, ha
                       pack: Pack, columns: set[str]) -> str:
     n, total = stats["n"], stats["population"]
     if n == 0:
-        msg = "No transactions match this investigation."
+        msg = "No payments match."
         missing = _missing_accounts(con, spec, pack, columns)
         if missing:
-            msg += f" Account(s) not found in this dataset: {', '.join(missing)}."
+            msg += f" Account(s) not found in this data: {', '.join(missing)}."
         else:
             msg += " " + (_relaxation_hint(con, spec, has_labels, pack, columns)
-                          or "Try relaxing a threshold or removing a filter.")
+                          or "Try a lower number or fewer conditions.")
         return msg
     top = frame.iloc[0]
     parts = [
-        f"{n:,} transactions match ({n / max(total, 1):.2%} of the population), totalling "
-        f"${stats['amount']:,.0f} across {stats['entities']:,} accounts.",
-        f"{stats['priority']:,} ({stats['priority'] / n:.0%}) sit in the Critical/High priority queue.",
+        f"{n:,} payments match ({n / max(total, 1):.2%} of all payments), worth "
+        f"${stats['amount']:,.0f} in total, from {stats['entities']:,} accounts.",
+        f"{stats['priority']:,} of them ({stats['priority'] / n:.0%}) are Critical or High risk.",
     ]
     if stats["confirmed"] is not None:
         conf = stats["confirmed"]
-        parts.append(f"Ground truth confirms {conf:,} anomalies ({conf / n:.0%} hit rate).")
-    parts.append(f"Highest risk: {top['txn_id']} on {top['account_id']} "
-                 f"(${top['amount']:,.2f}, triage {top['triage_score']:.0f}, {top['risk_tier']}).")
+        parts.append(f"{conf:,} ({conf / n:.0%}) were really fraud.")
+    parts.append(f"Riskiest: payment {top['txn_id']} from {top['account_id']} "
+                 f"(${top['amount']:,.2f}, risk score {top['triage_score']:.0f}, {top['risk_tier']}).")
     if spec.limit and len(frame) == spec.limit:
-        parts.append(f"Showing the top {spec.limit:,} by triage score.")
+        parts.append(f"Showing the {spec.limit:,} riskiest.")
     elif len(frame) < n:
-        parts.append(f"Showing the {len(frame):,} highest-triage rows.")
+        parts.append(f"Showing the {len(frame):,} riskiest.")
     return " ".join(parts)
 
 
 def _relaxation_hint(con, spec: QuerySpec, has_labels: bool, pack: Pack, columns: set[str]) -> str | None:
     """For an empty result, report the closest achievable value of each numeric filter."""
-    names = {"amount": "amount", "triage": "triage score", "ml": "model score"}
+    names = {"amount": "amount", "triage": "risk score", "ml": "AI score"}
     fields = numeric_fields(pack)
     for i, (fld, op, val) in enumerate(spec.conditions):
         relaxed = QuerySpec(**{**spec.__dict__, "conditions": spec.conditions[:i] + spec.conditions[i + 1:],
@@ -668,7 +673,7 @@ def _relaxation_hint(con, spec: QuerySpec, has_labels: bool, pack: Pack, columns
             continue
         shown = f"${best:,.2f}" if fld == "amount" else f"{best:.0f}"
         bound = "highest" if op in (">", ">=") else "lowest"
-        return (f"Without the '{names[fld]} {op} {val:g}' filter, {count:,} transactions match "
+        return (f"Without the '{names[fld]} {op} {val:g}' condition, {count:,} payments match "
                 f"and the {bound} {names[fld]} among them is {shown}.")
     return None
 
@@ -680,28 +685,28 @@ def _summarise_accounts(con, frame: pd.DataFrame, spec: QuerySpec, pack: Pack) -
         columns = {r[0] for r in con.execute("DESCRIBE scored").fetchall()}
         missing = _missing_accounts(con, spec, pack, columns)
         extra = f" Account(s) not found: {', '.join(missing)}." if missing else ""
-        return f"No {noun}s have any {label} under these filters.{extra}"
+        return f"No {noun}s have any {label} with these conditions.{extra}"
     lead = frame.iloc[0]
     metric_col = {**{c.key: c.alias for c in pack.controls}, "exceptions": "exceptions",
                   "priority": "priority_cases", "triage": "max_triage",
                   "amount": "total_amount"}.get(spec.rank_by)
     lead_val = f" ({lead[metric_col]:,.0f} {label})" if metric_col else ""
-    return (f"Top {len(frame):,} {noun}(s) ranked by {label}. {lead[pack.entity_column]} leads{lead_val} "
-            f"with {int(lead['priority_cases']):,} Critical/High cases and peak triage "
-            f"{lead['max_triage']:.0f}. Together these {noun}s hold "
-            f"{int(frame['priority_cases'].sum()):,} priority cases.")
+    return (f"Top {len(frame):,} {noun}(s) by {label}. {lead[pack.entity_column]} is first{lead_val} "
+            f"with {int(lead['priority_cases']):,} Critical/High cases and a highest risk score of "
+            f"{lead['max_triage']:.0f}. Together these {noun}s have "
+            f"{int(frame['priority_cases'].sum()):,} Critical/High cases.")
 
 
 def _summarise_compare(frame: pd.DataFrame, has_labels: bool) -> str:
     rows = {r["approach"]: r for _, r in frame.iterrows()}
-    order = [a for a in ("Static SQL Rules", "Isolation Forest", "Gradient Boosting", "Combined Triage")
+    order = [a for a in ("Fixed rules", "Unusual-activity detector", "AI fraud model", "Combined score")
              if a in rows]
-    short = {"Static SQL Rules": "rules", "Isolation Forest": "Isolation Forest",
-             "Gradient Boosting": "gradient boosting", "Combined Triage": "combined triage"}
-    tri, rules = rows.get("Combined Triage"), rows.get("Static SQL Rules")
+    short = {"Fixed rules": "fixed rules", "Unusual-activity detector": "unusual-activity detector",
+             "AI fraud model": "AI fraud model", "Combined score": "combined score"}
+    tri, rules = rows.get("Combined score"), rows.get("Fixed rules")
     if not has_labels:
         sizes = ", ".join(f"{short[a]} {int(rows[a]['flagged'] or 0):,}" for a in order)
-        return f"Without ground-truth labels only queue sizes compare: {sizes}."
+        return f"This data doesn't say which payments were really fraud, so only alert counts compare: {sizes}."
 
     def f(v):
         return "n/a" if pd.isna(v) else f"{v:.0%}"
@@ -710,9 +715,9 @@ def _summarise_compare(frame: pd.DataFrame, has_labels: bool) -> str:
     precision = ", ".join(f"{short[a]} {f(rows[a]['precision'])}" for a in order)
     tail = ""
     if tri is not None and rules is not None:
-        tail = (f" Combined triage reviews {int(tri['flagged'] or 0):,} cases vs "
-                f"{int(rules['flagged'] or 0):,} rule alerts.")
-    return f"Recall - {recall}. Precision - {precision}.{tail}"
+        tail = (f" The combined score sends {int(tri['flagged'] or 0):,} cases for review, against "
+                f"{int(rules['flagged'] or 0):,} alerts from the rules alone.")
+    return f"Share of fraud caught - {recall}. Share of alerts that were really fraud - {precision}.{tail}"
 
 
 def describe_spec(spec: QuerySpec, pack: Pack = RETAIL) -> list[str]:
@@ -720,31 +725,31 @@ def describe_spec(spec: QuerySpec, pack: Pack = RETAIL) -> list[str]:
     chips = []
     names = rule_names(pack)
     if spec.intent == "compare":
-        chips.append("Intent: compare approaches")
+        chips.append("Comparing approaches")
     if spec.intent == "top_accounts":
         noun = "recipients" if pack.entity_column == "counterparty_id" else "accounts"
         chips.append(f"Top {spec.top_n} {noun} by {rank_metrics(pack)[spec.rank_by][1]}")
-    chips += [f"Tier: {t}" for t in spec.tiers]
-    chips += [f"Control: {names[r]}" for r in spec.rules]
-    labels = {"amount": "Amount", "triage": "Triage", "ml": "Model score"}
+    chips += [f"Risk level: {t}" for t in spec.tiers]
+    chips += [f"Rule: {names[r]}" for r in spec.rules]
+    labels = {"amount": "Amount", "triage": "Risk score", "ml": "AI score"}
     for fld, op, val in spec.conditions:
         shown = f"${val:,.0f}" if fld == "amount" else f"{val:g}"
         chips.append(f"{labels[fld]} {op} {shown}")
     if spec.foreign is not None:
-        chips.append("Foreign only" if spec.foreign else "Domestic only")
+        chips.append("Paid abroad only" if spec.foreign else "Home country only")
     chips += [f"Country: {c}" for c in spec.countries]
-    chips += [f"Channel: {c}" for c in spec.channels]
+    chips += [f"How paid: {c}" for c in spec.channels]
     chips += [f"{pack.category_label}: {c}" for c in spec.categories]
     chips += [f"Account: {a}" for a in spec.accounts]
     if spec.off_hours:
-        chips.append("Off-hours (00:00-05:59)")
+        chips.append("At night (midnight to 6am)")
     if spec.date_from or spec.date_to:
         chips.append(f"Dates: {spec.date_from or '...'} to {spec.date_to or '...'}")
     if spec.label:
-        chips.append({"confirmed": "Confirmed anomalies", "false_positive": "False positives",
-                      "missed": "Missed by triage"}[spec.label])
+        chips.append({"confirmed": "Real fraud", "false_positive": "False alarms",
+                      "missed": "Fraud that was missed"}[spec.label])
     if spec.exceptions_only:
-        chips.append("Exceptions only")
+        chips.append("Flagged payments only")
     if spec.limit:
-        chips.append(f"Limit {spec.limit}")
+        chips.append(f"At most {spec.limit}")
     return chips

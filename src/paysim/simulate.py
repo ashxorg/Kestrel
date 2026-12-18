@@ -68,7 +68,7 @@ class MobileSimulationResult:
 
     def row(self) -> dict:
         comp = {r["approach"]: r for r in self.metrics["comparison"]}
-        tri, q, tiers = comp["Combined Triage"], self.metrics["queue"], self.metrics["risk_tiers"]
+        tri, q, tiers = comp["Combined score"], self.metrics["queue"], self.metrics["risk_tiers"]
         return {
             "Scenario": self.scenario.name,
             "Rule weight": self.scenario.rule_weight,
@@ -141,15 +141,15 @@ def simulate_mobile(frame: pd.DataFrame, scenario: MobileScenario, gb_threshold:
 
     y = df["ground_truth_anomaly"].to_numpy(int) if "ground_truth_anomaly" in df else None
     comparison = []
-    for name, col in (("Incumbent Flag", "incumbent_flag"), ("Static SQL Rules", "rule_flag"),
-                      ("Isolation Forest", "ml_flag"), ("Gradient Boosting", "gb_flag"),
-                      ("Combined Triage", "priority_flag")):
+    for name, col in (("Existing bank flag", "incumbent_flag"), ("Fixed rules", "rule_flag"),
+                      ("Unusual-activity detector", "ml_flag"), ("AI fraud model", "gb_flag"),
+                      ("Combined score", "priority_flag")):
         if col in df:
             comparison.append({"approach": name, **_prf(y, df[col].to_numpy(bool), amount)})
     comp = {r["approach"]: r for r in comparison}
-    rq, tq = comp["Static SQL Rules"]["flagged"], comp["Combined Triage"]["flagged"]
+    rq, tq = comp["Fixed rules"]["flagged"], comp["Combined score"]["flagged"]
     hours = (rq - tq) * cfg.minutes_per_case / 60
-    rfp, tfp = comp["Static SQL Rules"]["false_positives"], comp["Combined Triage"]["false_positives"]
+    rfp, tfp = comp["Fixed rules"]["false_positives"], comp["Combined score"]["false_positives"]
     queue = {"static_rules_queue": rq, "triage_priority_queue": tq,
              "queue_reduction_pct": round((rq - tq) / rq * 100, 2) if rq else 0.0,
              "false_positive_reduction_pct": round((rfp - tfp) / rfp * 100, 2) if rfp else None,

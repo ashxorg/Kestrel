@@ -16,14 +16,14 @@ from plotly.subplots import make_subplots
 from ui.theme import Palette, plotly_layout
 
 # Fixed identity per model so a colour never changes meaning between charts.
-MODEL_ORDER = ["Combined Triage", "Gradient Boosting", "Behaviour-only model", "Isolation Forest",
-               "Static SQL Rules", "Incumbent Flag"]
+MODEL_ORDER = ["Combined score", "AI fraud model", "AI model (no balance data)", "Unusual-activity detector",
+               "Fixed rules", "Existing bank flag"]
 
 
 def model_colors(p: Palette) -> dict[str, str]:
-    return {"Combined Triage": p.accent, "Gradient Boosting": p.series[1], "Behaviour-only model": p.series[2],
-            "Behaviour-only Model": p.series[2], "Isolation Forest": p.tiers["Medium"],
-            "Static SQL Rules": p.neutral, "Incumbent Flag": p.text_3}
+    return {"Combined score": p.accent, "AI fraud model": p.series[1], "AI model (no balance data)": p.series[2],
+            "Unusual-activity detector": p.tiers["Medium"],
+            "Fixed rules": p.neutral, "Existing bank flag": p.text_3}
 
 
 def _ordered(names) -> list[str]:
@@ -52,7 +52,7 @@ def pr_curves(curves: dict, p: Palette) -> go.Figure:
         prevalence = c.get("prevalence", prevalence)
         ap = c.get("average_precision")
         fig.add_scatter(x=c["recall"], y=c["precision"], mode="lines", name=f"{name} · AP {ap:.3f}",
-                        line=dict(color=colors.get(name, p.neutral), width=2.2 if name == "Combined Triage" else 2),
+                        line=dict(color=colors.get(name, p.neutral), width=2.2 if name == "Combined score" else 2),
                         hovertemplate=f"{escape(name)}<br>Recall %{{x:.1%}} · Precision %{{y:.1%}}<extra></extra>")
     if prevalence:
         fig.add_hline(y=prevalence, line=dict(color=p.text_3, width=1, dash="dot"),
@@ -144,10 +144,10 @@ def ci_forest(comparison: list[dict], p: Palette) -> go.Figure:
     """Point estimates with 95% bootstrap intervals for precision and recall."""
     rows = [r for r in comparison if r.get("precision_ci")]
     fig = make_subplots(rows=1, cols=2, shared_yaxes=True, horizontal_spacing=0.06,
-                        subplot_titles=("Precision · 95% CI", "Recall · 95% CI"))
+                        subplot_titles=("Alerts that were fraud · likely range", "Fraud caught · likely range"))
     colors = model_colors(p)
     names = [r["approach"] for r in rows][::-1]
-    for col, metric in ((1, "precision"), (2, "recall")):
+    for col, metric, label in ((1, "precision", "Alerts that were fraud"), (2, "recall", "Fraud caught")):
         for r in rows:
             lo, hi = r[f"{metric}_ci"]
             c = colors.get(r["approach"], p.neutral)
@@ -155,8 +155,8 @@ def ci_forest(comparison: list[dict], p: Palette) -> go.Figure:
                             line=dict(color=c, width=6), opacity=0.35, row=1, col=col)
             fig.add_scatter(x=[r[metric]], y=[r["approach"]], mode="markers", showlegend=False,
                             marker=dict(color=c, size=11, line=dict(color=p.surface, width=2)),
-                            hovertemplate=f"{escape(r['approach'])}<br>{metric.title()} <b>{r[metric]:.3f}</b>"
-                                          f"<br>95% CI [{lo:.3f}, {hi:.3f}]<extra></extra>", row=1, col=col)
+                            hovertemplate=f"{escape(r['approach'])}<br>{label} <b>{r[metric]:.1%}</b>"
+                                          f"<br>Likely between {lo:.1%} and {hi:.1%}<extra></extra>", row=1, col=col)
     fig = _finish(fig, p, 60 + 46 * max(1, len(rows)), margin=dict(l=8, r=12, t=40, b=8))
     fig.update_xaxes(range=[-0.02, 1.02], tickformat=".0%")
     fig.update_yaxes(categoryorder="array", categoryarray=names)
@@ -174,12 +174,12 @@ def split_timeline(hourly: pd.DataFrame, split: dict, p: Palette, base: pd.Times
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.55, 0.45])
     fig.add_bar(x=daily["day"], y=daily["transactions"], marker_color=p.neutral, showlegend=False,
                 marker_line=dict(color=p.surface, width=1),
-                hovertemplate="%{x|%b %d}<br>%{y:,} transactions<extra></extra>", row=1, col=1)
+                hovertemplate="%{x|%b %d}<br>%{y:,} payments<extra></extra>", row=1, col=1)
     fig.add_bar(x=daily["day"], y=daily["frauds"], marker_color=p.tiers["Critical"], showlegend=False,
                 marker_line=dict(color=p.surface, width=1),
                 hovertemplate="%{x|%b %d}<br>%{y:,} frauds<extra></extra>", row=2, col=1)
-    shades = {"train": (p.accent, "Train"), "valid": (p.tiers["High"], "Validation"),
-              "test": (p.tiers["Low"], "Out-of-time test")}
+    shades = {"train": (p.accent, "Learning days"), "valid": (p.tiers["High"], "Tuning"),
+              "test": (p.tiers["Low"], "Test days (never seen)")}
     for key, (color, label) in shades.items():
         if key not in split:
             continue
@@ -190,14 +190,20 @@ def split_timeline(hourly: pd.DataFrame, split: dict, p: Palette, base: pd.Times
         fig.add_annotation(x=x0 + (x1 - x0) / 2, y=1.0, yref="paper", text=f"<b>{label}</b>", showarrow=False,
                            font=dict(color=color, size=11), yanchor="bottom")
     fig = _finish(fig, p, 380, bargap=0.15, margin=dict(l=8, r=12, t=34, b=8))
-    fig.update_yaxes(title_text="Transactions / day", row=1, col=1)
-    fig.update_yaxes(title_text="Fraud / day", row=2, col=1)
+    fig.update_yaxes(title_text="Payments a day", row=1, col=1)
+    fig.update_yaxes(title_text="Fraud a day", row=2, col=1)
     return fig
+
+
+STAGE_NAMES = {"fingerprint": "Spot changes", "bronze": "Read in", "contract": "Quality checks",
+               "silver": "Clean up + rules", "train": "AI learns", "load_models": "Load AI", "score": "Risk scores",
+               "gold": "Save results", "evaluate": "Accuracy test"}
 
 
 def stage_timings(stages: list[dict], p: Palette) -> go.Figure:
     f = pd.DataFrame(stages)
     f = f.iloc[::-1]
+    f["stage"] = f["stage"].map(lambda s: STAGE_NAMES.get(s, s))
     rows = f["rows"].fillna(0) if "rows" in f else pd.Series(0, index=f.index)
     fig = go.Figure(go.Bar(
         y=f["stage"], x=f["seconds"], orientation="h",
@@ -232,7 +238,7 @@ def lineage_dot(manifest: dict | None, quality: dict | None, metrics: dict, p: P
 
     q = quality or {}
     qs = q.get("summary", {})
-    dq = f"{qs.get('pass', 0)} pass · {qs.get('warn', 0)} warn · {qs.get('fail', 0)} fail" if qs else "n/a"
+    dq = f"{qs.get('pass', 0)} passed · {qs.get('warn', 0)} warning · {qs.get('fail', 0)} failed" if qs else "n/a"
     ds = metrics.get("dataset", {})
     node = (f'node [shape=box style="rounded,filled" fontname="Helvetica" fontsize=11 color="{p.axis}" '
             f'fillcolor="{p.surface}" fontcolor="{p.text}" penwidth=1.2 margin="0.25,0.12"]')
@@ -244,27 +250,27 @@ def lineage_dot(manifest: dict | None, quality: dict | None, metrics: dict, p: P
     if manifest:
         src = manifest.get("source", {})
         lines += [
-            f'src [label={lab("Source", extra=_short(str(src.get("file", "")), 24))} fillcolor="{p.surface_2}"]',
-            f'bronze [label={lab("Bronze", "bronze", "typed Parquet + row ids")}]',
-            f'dq [label={lab("Data contract", "contract", dq)} {ok}]',
-            f'silver [label={lab("Silver", "silver", "features + SQL controls")}]',
-            f'train [label={lab("Models", "train" if "train" in stages else "load_models", "GBM x2 + IForest")}'
+            f'src [label={lab("Your file", extra=_short(str(src.get("file", "")), 24))} fillcolor="{p.surface_2}"]',
+            f'bronze [label={lab("1. Read in", "bronze", "raw copy, each row numbered")}]',
+            f'dq [label={lab("2. Quality checks", "contract", dq)} {ok}]',
+            f'silver [label={lab("3. Clean up + rules", "silver", "add details, apply rules")}]',
+            f'train [label={lab("4. AI", "train" if "train" in stages else "load_models", "learn fraud patterns")}'
             f' fillcolor="{soft}"]',
-            f'gold [label={lab("Gold", "score", "scored + tiers + rationale")}]',
-            f'eval [label={lab("Evaluation", "evaluate", "out-of-time test")} fillcolor="{soft}"]',
-            'app [label=<<b>Console · API · Copilot</b>>]',
+            f'gold [label={lab("5. Risk scores", "score", "risk level + reason")}]',
+            f'eval [label={lab("6. Accuracy test", "evaluate", "on later, unseen days")} fillcolor="{soft}"]',
+            'app [label=<<b>This app · AI assistant</b>>]',
             "src -> bronze -> dq -> silver; silver -> train; train -> gold -> eval -> app;",
             "silver -> gold [style=dashed];",
             "{rank=same; src; bronze; dq; silver} {rank=same; train; gold; eval; app}",
         ]
     else:
         lines += [
-            f'gen [label=<<b>Source</b><br/>{ds.get("transactions", 0):,} rows>]',
-            f'dq [label=<<b>Data contract</b><br/>{escape(dq)}> {ok}]',
-            'rules [label=<<b>SQL controls</b><br/>DuckDB window functions>]',
-            f'model [label=<<b>Isolation Forest</b><br/>+ triage blend> fillcolor="{soft}"]',
-            'gold [label=<<b>Scored ledger</b><br/>tiers + rationale>]',
-            'app [label=<<b>Console · API · Copilot</b>>]',
+            f'gen [label=<<b>Your file</b><br/>{ds.get("transactions", 0):,} rows>]',
+            f'dq [label=<<b>Quality checks</b><br/>{escape(dq)}> {ok}]',
+            'rules [label=<<b>Rules</b><br/>simple fraud checks>]',
+            f'model [label=<<b>AI</b><br/>spots unusual activity> fillcolor="{soft}"]',
+            'gold [label=<<b>Risk scores</b><br/>risk level + reason>]',
+            'app [label=<<b>This app · AI assistant</b>>]',
             "gen -> dq -> rules -> model -> gold -> app;",
         ]
     lines.append("}")

@@ -12,7 +12,7 @@ Stages
      * no control fired -> ML anomaly score x 0.90 (ML-only escalation, discounted
                            because there is no deterministic control trigger)
 5. Plain-English `audit_reason` for every flagged transaction.
-6. Benchmark: Static SQL Rules vs Isolation Forest vs Combined Triage.
+6. Benchmark: fixed rules vs the unusual-activity detector vs the combined score.
 """
 
 from __future__ import annotations
@@ -255,10 +255,10 @@ def compute_triage(df: pd.DataFrame, cfg: TriageConfig = TriageConfig()) -> pd.D
 # 5. Plain-English audit rationale
 # --------------------------------------------------------------------------- #
 TIER_ACTIONS = {
-    "Critical": "Escalate to Level-2 investigations within 24h; assess for STR/SAR filing.",
-    "High": "Priority analyst review; contact customer to verify activity.",
-    "Medium": "Standard queue review; close with rationale if consistent with profile.",
-    "Low": "Monitor; no immediate action required.",
+    "Critical": "Pass to the investigations team within 24 hours; consider reporting it to the authorities.",
+    "High": "Review first; contact the customer to confirm the payment.",
+    "Medium": "Review in the normal list; close it if it fits the customer's usual behaviour.",
+    "Low": "Keep an eye on it; no action needed now.",
 }
 
 
@@ -266,52 +266,52 @@ def _ml_drivers(row: pd.Series) -> list[str]:
     """Translate the strongest behavioural deviations into reviewer language."""
     drivers = []
     if row["is_foreign"] == 1 and row["foreign_rarity"] >= 0.9:
-        drivers.append(f"rare foreign activity ({row['country']})")
+        drivers.append(f"rare payment abroad ({row['country']})")
     if row["channel_rarity"] >= 0.8:
-        drivers.append(f"seldom-used {row['channel']} channel")
+        drivers.append(f"rarely used way of paying ({row['channel']})")
     if row["is_off_hours"] == 1:
-        drivers.append(f"off-hours timing ({pd.Timestamp(row['timestamp']):%H:%M})")
+        drivers.append(f"outside normal hours ({pd.Timestamp(row['timestamp']):%H:%M})")
     if row["ratio_to_account_avg"] >= 2:
-        drivers.append(f"{row['ratio_to_account_avg']:.1f}x typical spend")
+        drivers.append(f"{row['ratio_to_account_avg']:.1f}x the usual spend")
     if row["txns_last_24h"] >= 8:
-        drivers.append(f"{int(row['txns_last_24h'])} txns in 24h")
+        drivers.append(f"{int(row['txns_last_24h'])} payments in 24 hours")
     return drivers
 
 
 def generate_audit_reason(row: pd.Series) -> str:
-    """Concise, evidence-based rationale an auditor can paste into a case file."""
+    """A short, plain-English reason a reviewer can paste into a case file."""
     findings = []
     if row["rule_structuring"] == 1:
         findings.append(
-            f"Structuring control: {int(row['near_ctr_peak_24h'])} txns of $9,000-$9,999.99 "
-            f"within 24h, just below the $10k reporting threshold"
+            f"Split payments: {int(row['near_ctr_peak_24h'])} payments of $9,000-$9,999.99 "
+            f"within 24 hours, just under the $10,000 reporting rule"
         )
     if row["rule_velocity_spike"] == 1:
-        findings.append(f"Velocity control: {int(row['velocity_peak_10m'])} txns within 10 minutes")
+        findings.append(f"Burst of payments: {int(row['velocity_peak_10m'])} payments within 10 minutes")
     if row["rule_amount_outlier"] == 1:
         avg = row["prior_avg_amount"]
         if pd.notna(avg) and avg > 0:
             findings.append(
-                f"Amount control: ${row['amount']:,.2f} is {row['amount'] / avg:.1f}x the 30-day "
-                f"account average of ${avg:,.2f}"
+                f"Unusually large amount: ${row['amount']:,.2f} is {row['amount'] / avg:.1f}x the account's "
+                f"usual ${avg:,.2f}"
             )
         else:
             findings.append(
-                f"Amount control: ${row['amount']:,.2f} against a $0.00 30-day account average"
+                f"Unusually large amount: ${row['amount']:,.2f} on an account that usually spends nothing"
             )
 
     drivers = _ml_drivers(row)
-    ml_text = f"ML anomaly score {row['ml_anomaly_score']:.0f}/100"
+    ml_text = f"Unusual-activity score {row['ml_anomaly_score']:.0f}/100"
     if drivers and (row["rule_flag"] == 0 or row["ml_flag"] == 1):
-        ml_text += " driven by " + ", ".join(drivers[:3])
+        ml_text += " because of " + ", ".join(drivers[:3])
     if row["rule_flag"] == 0:
-        findings.append("No static control fired; escalated by ML - " + ml_text)
+        findings.append("No rule was broken, but the AI spotted unusual activity - " + ml_text)
     else:
         findings.append(ml_text)
 
     tier = row["risk_tier"]
-    return (f"{tier.upper()} (triage {row['triage_score']:.0f}/100). "
-            + "; ".join(findings) + ". Action: " + TIER_ACTIONS[tier])
+    return (f"{tier.upper()} risk (score {row['triage_score']:.0f}/100). "
+            + "; ".join(findings) + ". Next step: " + TIER_ACTIONS[tier])
 
 
 def add_audit_reasons(df: pd.DataFrame) -> pd.DataFrame:
@@ -357,13 +357,13 @@ def evaluate(df: pd.DataFrame, cfg: TriageConfig = TriageConfig()) -> dict:
     has_labels = "ground_truth_anomaly" in df.columns
     if has_labels:
         y = df["ground_truth_anomaly"].astype(int)
-        rules = _scores(y, df["rule_flag"], "Static SQL Rules")
-        ml = _scores(y, df["ml_flag"], "Isolation Forest")
-        combined = _scores(y, df["priority_flag"], "Combined Triage")
+        rules = _scores(y, df["rule_flag"], "Fixed rules")
+        ml = _scores(y, df["ml_flag"], "Unusual-activity detector")
+        combined = _scores(y, df["priority_flag"], "Combined score")
     else:
-        rules = _unlabelled_scores(df["rule_flag"], "Static SQL Rules")
-        ml = _unlabelled_scores(df["ml_flag"], "Isolation Forest")
-        combined = _unlabelled_scores(df["priority_flag"], "Combined Triage")
+        rules = _unlabelled_scores(df["rule_flag"], "Fixed rules")
+        ml = _unlabelled_scores(df["ml_flag"], "Unusual-activity detector")
+        combined = _unlabelled_scores(df["priority_flag"], "Combined score")
 
     static_queue = rules["flagged"]
     triage_queue = combined["flagged"]

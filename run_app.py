@@ -65,7 +65,7 @@ def bootstrap(argv: list[str]) -> None:
 
     py = venv_python()
     if not py.exists():
-        step(f"Creating virtual environment in {VENV_DIR.name}/ (first run only)")
+        step(f"Setting up a private Python space in {VENV_DIR.name}/ (first run only)")
         venv.EnvBuilder(with_pip=True).create(VENV_DIR)
 
     # Hand over to the venv interpreter for everything else.
@@ -84,7 +84,7 @@ def ensure_requirements() -> None:
     digest = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
     if REQ_MARKER.exists() and REQ_MARKER.read_text().strip() == digest:
         return
-    step("Installing dependencies from requirements.txt (first run may take a few minutes)")
+    step("Installing what the app needs (the first run may take a few minutes)")
     run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
          "--upgrade", "pip"])
     run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
@@ -100,10 +100,10 @@ def report_local_ai() -> None:
     except Exception:  # the console degrades gracefully, so never block the launch
         return
     if status.available:
-        print(f"    Local AI copilot: {status.model} via Ollama at {status.host}")
+        print(f"    Private AI assistant: ready ({status.model}, running on this computer)")
     else:
-        print("    Local AI copilot offline - deterministic fallbacks will be used. "
-              "To enable it: install Ollama, then `ollama pull qwen2.5:3b`.")
+        print("    Private AI assistant: off - simpler ready-made answers will be used. "
+              "To turn it on: install the free Ollama app, then run `ollama pull qwen2.5:3b`.")
 
 
 def main(argv: list[str]) -> None:
@@ -120,35 +120,35 @@ def main(argv: list[str]) -> None:
     ensure_requirements()
 
     if args.refresh or not all(p.exists() for p in REQUIRED_OUTPUTS):
-        step("Running pipeline: synthetic data -> DuckDB SQL controls -> Isolation Forest triage")
+        step("Creating the sample bank data, applying the rules and working out risk scores")
         run([sys.executable, "-m", "src.pipeline"])
     else:
-        step("Using existing results in data/ (pass --refresh to rebuild)")
+        step("Using the results already in data/ (add --refresh to create them again)")
 
     from src.paysim.pipeline import find_source  # needs the venv's packages, so imported here
 
     paysim_source = find_source()
     if paysim_source.exists() and not PAYSIM_METRICS.exists() and not args.skip_paysim:
-        step("Building the PaySim run (6.36M rows, out-of-core; ~8 minutes once, cached afterwards)")
+        step("Preparing the PaySim data (6.36 million payments; a few minutes, the first time only)")
         run([sys.executable, "-u", "-m", "src.paysim"])
     elif not paysim_source.exists() and not PAYSIM_METRICS.exists():
-        print("    PaySim CSV not found in dataset/ - the console will serve the demo dataset only.")
+        print("    No PaySim file in dataset/ - the app will show the sample bank data only.")
 
     report_local_ai()
 
     if args.test:
-        step("Installing test tools and running the test suite")
+        step("Installing the test tools and running the automated tests")
         run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
              "-r", str(ROOT / "requirements-dev.txt")])
         run([sys.executable, "-m", "pytest", "-q"])
 
-    step(f"Launching dashboard at http://localhost:{args.port}  (press Ctrl+C to stop)")
+    step(f"Opening Fraud Check at http://localhost:{args.port}  (press Ctrl+C to stop)")
     cmd = [sys.executable, "-m", "streamlit", "run", str(ROOT / "app.py"),
            "--server.port", str(args.port),
            "--server.headless", "true" if args.no_browser else "false"]
     with contextlib.suppress(KeyboardInterrupt):
         subprocess.run(cmd, cwd=ROOT)
-    print("\nDashboard stopped.")
+    print("\nFraud Check stopped.")
 
 
 if __name__ == "__main__":

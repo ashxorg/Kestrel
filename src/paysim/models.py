@@ -197,15 +197,18 @@ def triage(severity: np.ndarray, rule_flag: np.ndarray, model_score: np.ndarray,
 
 
 ACTIONS = {
-    "Critical": "Freeze outbound funds and escalate to the fraud team within 1h; assess for SAR filing.",
-    "High": "Priority analyst review; step-up verification with the payer before release.",
-    "Medium": "Standard queue review; close with rationale if consistent with the customer profile.",
-    "Low": "No action; retained for audit sampling.",
+    "Critical": "Freeze outgoing payments and pass to the fraud team within the hour; consider reporting it to "
+                "the authorities.",
+    "High": "Review first; confirm with the sender before the money is released.",
+    "Medium": "Review in the normal list; close it if it fits the customer's usual behaviour.",
+    "Low": "No action needed; kept for spot checks.",
 }
+TYPE_WORDS = {"TRANSFER": "transfer", "CASH_OUT": "cash withdrawal", "PAYMENT": "payment", "CASH_IN": "deposit",
+              "DEBIT": "debit"}
 
 
 def audit_reasons(frame: pd.DataFrame, rules: MobileRuleConfig = MobileRuleConfig()) -> pd.Series:
-    """Plain-English rationale for every exception; empty string for clean rows."""
+    """Plain-English reason for every flagged transaction; empty string for the rest."""
     n = len(frame)
     out = np.full(n, "", dtype=object)
     exc = frame["is_exception"].to_numpy(bool)
@@ -213,24 +216,24 @@ def audit_reasons(frame: pd.DataFrame, rules: MobileRuleConfig = MobileRuleConfi
         return pd.Series(out, index=frame.index)
     f = frame.loc[exc]
     money = f["amount"].map("${:,.2f}".format)
-    typ = f["merchant_category"].astype(str)
+    typ = f["merchant_category"].astype(str).map(lambda t: TYPE_WORDS.get(t, t.lower()))
     parts = [
         np.where(f["rule_account_drain"] == 1,
-                 "Account drain: the payer's entire " + f["oldbalanceOrg"].map("${:,.2f}".format)
+                 "Account emptied: the sender's whole " + f["oldbalanceOrg"].map("${:,.2f}".format)
                  + " balance left in one " + typ, ""),
         np.where(f["rule_dest_not_credited"] == 1,
-                 "Ledger break: recipient " + f["counterparty_id"].astype(str) + " was not credited the "
+                 "Money never arrived: receiver " + f["counterparty_id"].astype(str) + " never received the "
                  + money, ""),
         np.where(f["rule_large_transfer"] == 1,
-                 "Large transfer: " + money + " exceeds the $"
-                 + f"{rules.large_transfer_threshold:,.0f}" + " threshold", ""),
+                 "Large transfer: " + money + " is over the $"
+                 + f"{rules.large_transfer_threshold:,.0f}" + " limit", ""),
         np.where(f["rule_mule_fan_in"] == 1,
-                 "Mule fan-in: recipient received " + f["dest_fanin_24h"].astype(int).astype(str)
-                 + " transfers/cash-outs within 24h", ""),
+                 "Possible money mule: the receiver got " + f["dest_fanin_24h"].astype(int).astype(str)
+                 + " transfers or withdrawals within 24 hours", ""),
         np.where(f["ml_fraud_score"] >= 50,
-                 "Fraud model score " + f["ml_fraud_score"].round().astype(int).astype(str) + "/100", ""),
+                 "AI fraud score " + f["ml_fraud_score"].round().astype(int).astype(str) + "/100", ""),
         np.where((f["rule_flag"] == 0) & (f["ml_flag"] == 1),
-                 "Isolation Forest outlier (" + f["ml_anomaly_score"].round().astype(int).astype(str) + "/100)", ""),
+                 "Unusual activity (" + f["ml_anomaly_score"].round().astype(int).astype(str) + "/100)", ""),
     ]
     joined = pd.Series("", index=f.index, dtype=object)
     for part in parts:  # vectorised "; ".join over non-empty parts
@@ -238,9 +241,9 @@ def audit_reasons(frame: pd.DataFrame, rules: MobileRuleConfig = MobileRuleConfi
         sep = np.where((joined != "") & (part != ""), "; ", "")
         joined = joined + sep + part
     tier = f["risk_tier"].astype(str)
-    head = tier.str.upper() + " (triage " + f["triage_score"].round().astype(int).astype(str) + "/100). "
-    body = joined.where(joined != "", "Elevated model risk without a control breach")
-    out[exc] = (head + body + ". Action: " + tier.map(ACTIONS)).to_numpy()
+    head = tier.str.upper() + " risk (score " + f["triage_score"].round().astype(int).astype(str) + "/100). "
+    body = joined.where(joined != "", "The AI model sees risk even though no rule was broken")
+    out[exc] = (head + body + ". Next step: " + tier.map(ACTIONS)).to_numpy()
     return pd.Series(out, index=frame.index)
 
 

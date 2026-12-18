@@ -36,9 +36,9 @@ from src.query_engine import describe_spec, run_query, understood
 API_VERSION = "2.0.0"
 SAFE_TXN = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
 
-app = FastAPI(title="Control-Testing Engine API", version=API_VERSION,
-              description="Score mobile-money transactions, run audited investigations and explain cases. "
-                          "Fully local: no cloud services, no API keys.")
+app = FastAPI(title="Fraud Check API", version=API_VERSION,
+              description="Send payments and get risk scores back, ask questions in plain English, and get case "
+                          "write-ups. Runs entirely on this computer: no cloud services, no keys, no cost.")
 
 
 # --------------------------------------------------------------------------- #
@@ -107,7 +107,7 @@ def _dataset(ds_id: str) -> registry.Dataset:
     try:
         return registry.get(ds_id)
     except KeyError:
-        raise HTTPException(404, f"Unknown dataset {ds_id!r}. See GET /datasets.") from None
+        raise HTTPException(404, f"No data called {ds_id!r}. See GET /datasets for what is available.") from None
 
 
 def _records(df: pd.DataFrame) -> list[dict]:
@@ -140,7 +140,7 @@ def dataset_metrics(ds_id: str) -> dict:
 def dataset_quality(ds_id: str) -> dict:
     path = _dataset(ds_id).optional("quality.json")
     if path is None:
-        raise HTTPException(404, "No data-quality report for this dataset.")
+        raise HTTPException(404, "This data has no quality check results.")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -181,13 +181,13 @@ def query(req: QueryRequest) -> dict:
 @app.post("/explain")
 def explain(req: ExplainRequest) -> dict:
     if not SAFE_TXN.match(req.txn_id):
-        raise HTTPException(422, "Invalid transaction id.")
+        raise HTTPException(422, "That payment ID isn't valid.")
     ds = _dataset(req.dataset)
     path = ds.scored_path.as_posix().replace("'", "''")
     with duckdb.connect() as con:
         rows = con.execute(f"SELECT * FROM read_parquet('{path}') WHERE txn_id = ? LIMIT 1", [req.txn_id]).df()
     if rows.empty:
-        raise HTTPException(404, f"Transaction {req.txn_id} not found in {ds.id}.")
+        raise HTTPException(404, f"Payment {req.txn_id} was not found in {ds.id}.")
     row = _records(rows)[0]
     text, source = llm.narrate_case(row, ds.pack)
     return {"txn_id": req.txn_id, "dataset": ds.id, "source": source, "narrative": text,

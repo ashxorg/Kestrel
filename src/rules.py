@@ -54,9 +54,9 @@ DEFAULT_OUT = DATA_DIR / "transactions_ruled.parquet"
 
 RULE_COLUMNS = ["rule_velocity_spike", "rule_amount_outlier", "rule_structuring"]
 RULE_LABELS = {
-    "rule_velocity_spike": "Velocity Spike",
-    "rule_amount_outlier": "Amount Outlier",
-    "rule_structuring": "Structuring",
+    "rule_velocity_spike": "Burst of payments",
+    "rule_amount_outlier": "Unusually large amount",
+    "rule_structuring": "Split payments under $10k",
 }
 RULE_OUTPUT_COLUMNS = [
     "txns_trailing_10m", "velocity_peak_10m", "prior_avg_amount", "prior_txn_count",

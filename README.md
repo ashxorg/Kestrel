@@ -1,163 +1,174 @@
 <div align="center">
 
-# Transaction Control-Testing Engine
+# Fraud Check
 
-### Fraud and AML control testing at ledger scale: SQL controls, calibrated machine learning and a local AI copilot in one auditable console.
+### Finds risky payments fast, using simple rules and AI, and explains every decision in plain English.
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![DuckDB](https://img.shields.io/badge/DuckDB-out--of--core%20SQL-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org/)
-[![scikit-learn](https://img.shields.io/badge/scikit--learn-HistGBM%20%2B%20Isolation%20Forest-F7931E?logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-9--page%20console-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-scoring%20API-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Ollama](https://img.shields.io/badge/Ollama-local%20LLM%2C%20%240-000000?logo=ollama&logoColor=white)](https://ollama.com/)
-[![Tests](https://img.shields.io/badge/tests-248%20passing-2ea44f)](#quality)
+[![DuckDB](https://img.shields.io/badge/DuckDB-fast%20local%20database-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org/)
+[![scikit-learn](https://img.shields.io/badge/scikit--learn-AI%20models-F7931E?logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
+[![Streamlit](https://img.shields.io/badge/Streamlit-9--page%20app-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-scoring%20service-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Ollama](https://img.shields.io/badge/Ollama-free%20private%20AI-000000?logo=ollama&logoColor=white)](https://ollama.com/)
+[![Tests](https://img.shields.io/badge/tests-249%20passing-2ea44f)](#how-we-know-it-works)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**6.36M transactions in 7.7 min on a 6 GB laptop** · **review queue 97,323 → 4,181 (−95.7%)** · **99.6% recall out of time** · **leakage measured, not hidden** · **$0 to run**
+**6.36 million payments checked in about 4 minutes on an ordinary laptop** · **97,323 alerts cut to 4,181 cases (96% fewer)** · **99.6% of fraud still caught** · **runs entirely on your computer, free**
 
-![Executive overview](docs/screenshots/overview.png)
+![Overview page](docs/screenshots/overview.png)
 
 </div>
 
 ---
 
-## What it is
+## What it does
 
-Banks test their transaction-monitoring controls by asking two questions: *does each control catch what it should*, and *how much analyst time does it waste?* This engine answers both, end to end.
+Banks use **rules** to spot fraud, for example "flag any transfer over $200,000". Rules are easy to understand, but they raise far too many false alarms, and staff waste hours checking payments that are perfectly fine.
 
-- **Ingests** a 6.36-million-row mobile-money ledger (the public PaySim dataset), a synthetic retail-banking ledger, or **any file you upload**.
-- **Validates** it against a data contract, then builds bronze, silver and gold Parquet layers out of core with DuckDB.
-- **Tests** each SQL control, trains gradient-boosting and Isolation Forest models on a strict time split, and fuses everything into one 0–100 triage score with a plain-English audit rationale per case.
-- **Serves** the results through a nine-page Streamlit console, a FastAPI scoring service and a copilot that runs **entirely on your machine** through Ollama. There are no API keys and no cloud calls.
+Fraud Check answers two simple questions:
 
-### Built for every seat on a fintech data team
+1. **Does each rule actually catch fraud?**
+2. **How much staff time does it waste?**
+
+It then combines the rules with AI to give every payment a **risk score from 0 to 100**. It sorts payments into four **risk levels** and writes a **plain-English reason** for each flagged payment, including what to do next.
+
+- **Works with real-sized data.** The main example is PaySim: 6.36 million mobile-money payments, free from Kaggle. There is also a smaller sample of bank-card data, and you can **upload your own file**.
+- **Checks the data first.** 21 quality checks run before anything else, so bad data never produces misleading results.
+- **Shows its working.** Every number links back to the payments behind it, and every search shows the exact database query it ran.
+- **Private and free.** The optional AI assistant runs on your own computer through [Ollama](https://ollama.com/). There is no internet AI, no account and no cost.
+
+### Useful for every role on a fintech data team
 
 | Role | Where to look |
 |---|---|
-| **Data analyst** | *Investigate* turns plain English into the exact DuckDB SQL it ran over all 6.36M rows. *Case Queue* exports worklists, and the *What-If* lab re-prices policy changes before they ship. |
-| **Data scientist** | *Model Lab* gives an out-of-time evaluation with bootstrap CIs, PR/ROC and calibration curves, review-capacity curves, permutation importance and a **label-leakage ablation**. The [model card](docs/MODEL_CARD.md) is generated on every run. |
-| **Data engineer** | The medallion pipeline uses a data contract that blocks bad loads, incremental fingerprint caching, chunked out-of-core scoring and a run manifest with lineage. See *Pipeline & Quality*. |
-| **AI/ML engineer** | Training and serving share one SQL feature definition, so there is no skew. The model bundle is versioned and served through FastAPI. The local LLM copilot uses parser-first routing, schema-validated output and grounding that strips invented numbers. |
-| **Software engineer** | 248 tests, CI across Python 3.10–3.13, ruff, pre-commit, Docker Compose, typed Pydantic contracts, metadata-driven control packs, and a UI that never shows a stack trace. |
+| **Data analyst** | *Ask a Question* lets you type a question in plain English and see the answer, with the exact query it ran. *Review List* exports work lists, and *Try Changes* shows what a rule change would do before it goes live. |
+| **Data scientist** | *How Accurate?* tests on later days the AI has never seen, shows likely ranges for every result, and openly measures why the results look so good (see below). An [AI report](docs/MODEL_CARD.md) is written on every run. |
+| **Data engineer** | *Data Checks* shows each step the data goes through, the quality checks that can stop a bad file, how long each step took, and a record of every run so it can be repeated. |
+| **AI/ML engineer** | The same calculations are used for learning and for live scoring, so the two can't drift apart. The private AI assistant only rewords checked facts and drops any number it makes up. |
+| **Software engineer** | 249 automated tests, automatic checks on every push (Python 3.10 to 3.13), tidy code checks, and an app that never shows an error dump to the user. |
 
 ---
 
-## Results on PaySim (out-of-time test)
+## Results on PaySim
 
-[PaySim](https://www.kaggle.com/datasets/ealaxi/paysim1) simulates 30 days of mobile-money activity: 6,362,620 transactions, of which 8,213 are fraud. The models train on days 1–12.5, thresholds are tuned on days 12.5–15, and **every number below comes from the unseen test window, days 16–31** (1,176,563 transactions, 4,196 fraud). Fraud prevalence in that window is 4.3× the training rate, so the test also covers drift.
+[PaySim](https://www.kaggle.com/datasets/ealaxi/paysim1) is a realistic, made-up record of 30 days of mobile-money payments: 6,362,620 payments, of which 8,213 are fraud.
 
-| Approach | Precision | Recall | F1 | Cases to review | Fraud value caught |
-|---|---:|---:|---:|---:|---:|
-| Incumbent flag (PaySim's built-in rule) | 1.000 | 0.003 | 0.006 | 13 | 1.1% |
-| Static SQL controls | 0.043 | 0.997 | 0.082 | 97,323 | 100% |
-| Isolation Forest (unsupervised) | 0.191 | 0.481 | 0.273 | 10,563 | 83.9% |
-| Behaviour-only gradient boosting | 0.702 | 0.384 | 0.496 | 2,298 | 78.4% |
-| Gradient boosting (all features) | 1.000 | 0.991 | 0.996 | 4,159 | 97.2% |
-| **Combined triage** | **1.000** | **0.996** | **0.998** | **4,181** | **99.99%** |
+To keep the test fair, the AI **learns from the first 12½ days**, its settings are **tuned on the next 2½ days**, and **every result below comes from the last 16 days, which it never saw**. That is 1,176,563 payments, 4,196 of them fraud. There was also 4.3× more fraud in the test days than in the learning days, so the test checks how the AI copes when things change.
 
-Every metric carries a 95% bootstrap interval (2,000 resamples) in the Model Lab.
+**How to read the table:** *Alerts that were fraud* is how often an alert is right. *Fraud caught* is how much of all the fraud was found. A good approach scores high on both.
 
-| Business impact (test window) | |
+| Approach | Alerts that were fraud | Fraud caught | Cases to review | Fraud money caught |
+|---|---:|---:|---:|---:|
+| Existing bank flag (PaySim's own rule) | 100% | 0.3% | 13 | 1.1% |
+| Fixed rules | 4.3% | 99.7% | 97,323 | 100% |
+| Unusual-activity detector | 17.8% | 45.2% | 10,658 | 85.0% |
+| AI model (no balance data) | 76.1% | 38.1% | 2,101 | 78.8% |
+| AI fraud model | 100% | 99.4% | 4,169 | 98.8% |
+| **Combined score (rules + AI)** | **100%** | **99.6%** | **4,181** | **99.99%** |
+
+*How Accurate?* also shows a likely range for every result.
+
+| What it means for the business (test days) | |
 |---|---|
-| Review queue | **97,323 rule alerts → 4,181 priority cases** (95.7% fewer) |
-| Analyst time | **7,762 hours saved over 16 days**, about **177,500 hours a year** at 5 minutes per case |
-| Fraud value in the priority queue | **$6.57B**, 99.99% of all fraud dollars in the window |
-| Risk tiers (full ledger) | Critical 8,160 · High 4 · Medium 150,395 · Low 6,204,061 |
+| Cases to review | **97,323 rule alerts become 4,181 cases** (95.7% fewer) |
+| Staff time | **7,762 hours saved in 16 days**, about **177,500 hours a year** at 5 minutes per case |
+| Fraud money in those cases | **$6.57 billion**, 99.99% of all the fraud money in the test days |
+| Risk levels (all payments) | Critical 8,150 · High 14 · Medium 150,395 · Low 6,204,061 |
 
-### The honest part: label leakage, measured
+### Why the results look almost perfect, and what to expect in real life
 
-A near-perfect score on PaySim is a warning sign, not a trophy. PaySim injects fraud by draining the payer's whole balance, so the balance columns almost encode the label. The engine measures this instead of hiding it:
+Results this good are a warning sign. In PaySim, fraud almost always **empties the sender's whole balance**, so the balance information nearly gives the answer away. Real bank data won't be this easy. The project measures this openly rather than hiding it:
 
-| Leakage audit | PR-AUC |
+| Test | Overall score (0 to 1) |
 |---|---:|
-| Gradient boosting with balance fields | 0.9999 |
-| **Gradient boosting on behaviour only** (amount, type, hour, recipient fan-in and history) | **0.5113** (ROC-AUC 0.976) |
-| The "account drain" SQL control alone | precision 1.00 · recall 0.97 |
+| AI that can see account balances | 1.0000 |
+| **AI that can't see balances** (only amount, payment type, time of day and the receiver's recent activity) | **0.5429** |
+| The "account emptied" rule on its own | right 100% of the time, catches 97% of fraud |
 
-**Read the behaviour-only row as the realistic expectation for a production ledger.** At its validation-chosen threshold it flags 2,298 cases at 70% precision, still 16× more precise than the static controls. The overview, the model card and the AI copilot all state this caveat.
+**Treat the "no balance data" results as the realistic expectation for a real bank.** Even then, the AI's alerts are right 76% of the time, about 18× as often as the fixed rules. The Overview page, the AI report and the AI assistant all point this out.
 
-### Which controls earn their keep
+### Which rules are worth keeping
 
-| SQL control (test window) | Alerts | Precision | Recall |
+| Rule (test days) | Alerts | Alerts that were fraud | Fraud caught |
 |---|---:|---:|---:|
-| Account drain: the payer's whole balance leaves in one transfer or cash-out | 4,073 | 100% | 97.1% |
-| Recipient not credited: the beneficiary's ledger never moves | 2,157 | 97.3% | 50.0% |
-| Large transfer: above the $200k reporting line | 78,062 | 1.8% | 34.1% |
-| Mule fan-in: 3+ inflows to one recipient within 24h | 20,273 | 0.06% | 0.3% |
+| Account emptied: the sender's whole balance leaves in one transfer or withdrawal | 4,073 | 100% | 97.1% |
+| Money never arrived: money left the sender, but the receiver's balance never went up | 2,157 | 97.3% | 50.0% |
+| Large transfer: over $200,000 | 78,062 | 1.8% | 34.1% |
+| Possible money mule: one account receives 3 or more payments within 24 hours | 20,273 | 0.06% | 0.3% |
 
-The large-transfer rule produces **80% of all alerts at 1.8% precision**. The What-If lab shows what raising its threshold does to workload and recall before anyone changes production.
+The large-transfer rule causes **80% of all alerts, and fewer than 2 in 100 are fraud**. The *Try Changes* page shows what raising its limit would do to the workload and to the fraud caught, before anyone changes anything for real.
 
 <details>
-<summary><b>Second dataset: synthetic retail-banking ledger (50,000 transactions, labelled)</b></summary>
+<summary><b>Second example: sample bank-card data (50,000 payments)</b></summary>
 
-A deterministic 30-day card and transfer ledger (`seed=42`) with 1,258 injected anomalies: velocity bursts, amount outliers, structuring under $10k and subtle account takeovers. It runs in about 9 seconds and powers the test suite.
+A made-up 30 days of card payments and transfers, the same every time it is created, with 1,258 planted problems: bursts of payments, unusually large amounts, payments split to stay under $10,000, and quiet account takeovers. It is ready in about 9 seconds and is used by the automated tests.
 
-| Approach | Precision | Recall | F1 | Cases |
-|---|---:|---:|---:|---:|
-| Static SQL rules | 0.766 | 0.782 | 0.774 | 1,284 |
-| Isolation Forest | 0.655 | 0.651 | 0.653 | 1,250 |
-| **Combined triage** | **0.940** | **0.796** | **0.862** | **1,066** |
+| Approach | Alerts that were fraud | Fraud caught | Cases |
+|---|---:|---:|---:|
+| Fixed rules | 76.6% | 78.2% | 1,284 |
+| Unusual-activity detector | 65.5% | 65.1% | 1,250 |
+| **Combined score** | **94.0%** | **79.6%** | **1,066** |
 
-Static rules catch 2.3% of account takeovers; combined triage catches 98.1%. It also moves 271 of the 300 rule false positives out of the priority queue.
+The fixed rules catch only 2.3% of account takeovers; the combined score catches 98.1%. It also removes 271 of the rules' 300 false alarms from the top of the list.
 
 </details>
 
 ---
 
-## The console
+## The app
 
-Nine pages behind a top navigation bar. The theme is dark by default with a light mode, and every page works on every dataset. Risk tiers are encoded by colour **and** shape (◆ Critical · ▲ High · ● Medium · ■ Low), so they stay readable for colour-blind reviewers.
+Nine pages, chosen from a bar at the top. It comes in a dark look and a light look, and every page works with every set of data. Risk levels use both colour **and** shape (◆ Critical · ▲ High · ● Medium · ■ Low), so they are clear for colour-blind users too.
 
-| Page | What it does |
+| Page | What you can do there |
 |---|---|
-| **Overview** | KPI bento, auto-written insights, a lasso-selectable risk map, control breakdown and overlap, an anomaly pulse over the full ledger, and the approach benchmark |
-| **Investigate** | Ask in plain English and get filters, an executive summary, charts and the exact SQL that ran |
-| **Case Queue** | Every exception ranked by triage, with its audit rationale and a streamed case narrative; CSV export |
-| **Entity 360** | A payer's or recipient's full history (queried from the 6.36M-row ledger), a behavioural signal profile and the case under review |
-| **Model Lab** | Out-of-time design, CIs, PR/ROC, calibration, capacity, importance, leakage ablation and control effectiveness |
-| **What-If** | Move thresholds and weights; queue size, precision, recall and analyst hours recompute; save and compare scenarios |
-| **Pipeline & Quality** | Live lineage graph, stage timings, data-contract results, run manifest and data dictionary |
-| **AI Copilot** | Executive briefing, grounded Q&A and case narratives from a local model |
-| **Your Data** | Upload or ingest your own ledger; it joins the dataset switcher on every page |
+| **Overview** | The key numbers, findings written out for you, a risk map you can select from, which rules fire most, and which approach works best |
+| **Ask a Question** | Type a question in plain English and get the matching payments, a short summary and charts |
+| **Review List** | Every flagged payment, riskiest first, with the reason it was flagged and a written case summary; download as a spreadsheet |
+| **Account Lookup** | Everything about one account: its full history, what is unusual about it, and the payment being reviewed |
+| **How Accurate?** | How the AI was tested, how often it is right, likely ranges, and how well each rule works |
+| **Try Changes** | Move the settings and instantly see the workload, the fraud caught and the staff hours; save ideas and compare them |
+| **Data Checks** | The steps the data goes through, quality check results, timings, a run record, and what each column means |
+| **AI Assistant** | A short summary for managers, answers to your questions, and case write-ups, from the private AI on your computer |
+| **Your Data** | Upload your own payments file; it then appears on every page |
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/model_lab.png" alt="Model Lab"/><br/><b>Model Lab:</b> the out-of-time split, bootstrap CIs and leakage audit up front.</td>
-<td width="50%"><img src="docs/screenshots/pipeline.png" alt="Pipeline and quality"/><br/><b>Pipeline & Quality:</b> medallion lineage with live row counts, timings and the data contract.</td>
+<td width="50%"><img src="docs/screenshots/model_lab.png" alt="How Accurate?"/><br/><b>How Accurate?</b> A fair test on unseen days, with likely ranges and an honest look at why the scores are so high.</td>
+<td width="50%"><img src="docs/screenshots/pipeline.png" alt="Data Checks"/><br/><b>Data Checks:</b> every step, the number of payments at each one, timings and quality checks.</td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/investigate.png" alt="Investigate"/><br/><b>Investigate:</b> "critical transfers above $1m" compiled to SQL over 6.36M rows.</td>
-<td><img src="docs/screenshots/copilot.png" alt="AI copilot"/><br/><b>AI Copilot:</b> a board briefing written by a local 3B model from verified findings.</td>
+<td><img src="docs/screenshots/investigate.png" alt="Ask a Question"/><br/><b>Ask a Question:</b> "critical transfers above $1m", answered across 6.36 million payments.</td>
+<td><img src="docs/screenshots/copilot.png" alt="AI Assistant"/><br/><b>AI Assistant:</b> a summary for managers, written by a small AI running on the laptop.</td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/entity.png" alt="Entity 360"/><br/><b>Entity 360:</b> recipient history, signal percentiles and the drafted case.</td>
-<td><img src="docs/screenshots/what_if.png" alt="What-if lab"/><br/><b>What-If:</b> re-price policy changes before they reach production.</td>
+<td><img src="docs/screenshots/entity.png" alt="Account Lookup"/><br/><b>Account Lookup:</b> an account's history, what stands out, and the case write-up.</td>
+<td><img src="docs/screenshots/what_if.png" alt="Try Changes"/><br/><b>Try Changes:</b> see the effect of a rule change before making it.</td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/your_data.png" alt="Your data"/><br/><b>Your Data:</b> PaySim-shaped or any other ledger, auto-mapped.</td>
-<td><img src="docs/screenshots/light_mode.png" alt="Light mode"/><br/><b>Light mode</b>, with charts re-themed rather than inverted.</td>
+<td><img src="docs/screenshots/your_data.png" alt="Your Data"/><br/><b>Your Data:</b> upload any payments file; columns are matched for you.</td>
+<td><img src="docs/screenshots/light_mode.png" alt="Light look"/><br/><b>Light look</b>, with charts redrawn to suit it.</td>
 </tr>
 </table>
 
-### Ask the ledger in plain English
+### Ask questions in plain English
 
-| Prompt (PaySim) | What comes back |
+| Question (PaySim) | What you get |
 |---|---|
-| `critical transfers above $1m` | 1,355 transactions, with the SQL that found them |
-| `top 10 recipients by mule fan-in` | A ranked recipient chart; one click opens Entity 360 |
-| `cash-outs where the recipient was not credited` | 1,602 ledger breaks |
-| `compare rules vs ML recall` | Precision, recall and F1 per approach, recomputed live for the prompt's scope |
-| `account drains missed by triage` | Zero rows, which is itself the answer |
+| `critical transfers above $1m` | 1,345 payments, plus the query that found them |
+| `top 10 recipients by money-mule alerts` | A ranked chart of receiving accounts; one click opens Account Lookup |
+| `withdrawals where the money never arrived` | 1,602 payments where the receiver's balance never went up |
+| `compare rules vs AI` | How often each approach is right and how much fraud it catches, worked out for your question |
+| `emptied accounts that were missed` | No payments at all, and that empty result is the answer |
 
-Prompts never execute as SQL. A deterministic parser turns them into a typed `QuerySpec`, a whitelist validates it, and only then is it compiled to SQL with escaped literals. The local model is consulted **only when the parser recognises nothing**. Its JSON goes through the same validator, and grounding drops any date, ID or threshold that isn't in the prompt.
+Your question is never run directly against the data. It is first turned into a short, checked list of conditions, and only then into a database query. The AI is asked only when the basic search can't understand the question, and its answer goes through the same checks. Any date, account or number that wasn't in your question is thrown away.
 
-### Local AI copilot: free and private
+### Private AI assistant: free, and nothing leaves your computer
 
-The copilot runs on [Ollama](https://ollama.com/) (default `qwen2.5:3b`, about 2 GB, CPU-only is fine). Nothing leaves the machine, and the client refuses non-local hosts unless you opt in.
+The assistant uses [Ollama](https://ollama.com/), a free app, with the small `qwen2.5:3b` AI (about 2 GB, no graphics card needed). Nothing leaves your computer: the app refuses to talk to any AI that isn't on your machine unless you deliberately allow it.
 
-- **Grounded by construction.** For briefings, the engine writes the findings itself: verified sentences, each tied to its approach and its caveat. The model only rephrases them. Small models stop confusing rows of a JSON table when they never have to read one.
-- **Streaming**, a warm-up on page load, a fixed context and a seed, so answers are fast and repeatable.
-- **Graceful when offline.** Every feature falls back to a deterministic template, so the console and API work without a model.
+- **It can't make things up.** For summaries, the project writes the checked facts itself and the AI only rewords them in plain English.
+- **Fast and consistent.** Answers appear word by word, the AI is warmed up when the page opens, and the same question gets the same answer.
+- **Works without the AI.** If Ollama isn't running, every feature gives a simpler ready-made answer instead.
 
 ---
 
@@ -165,52 +176,60 @@ The copilot runs on [Ollama](https://ollama.com/) (default `qwen2.5:3b`, about 2
 
 ```mermaid
 flowchart LR
-    subgraph Sources
-        P["PaySim CSV<br/>6.36M rows"]
+    subgraph In["Your data"]
+        P["PaySim file<br/>6.36M payments"]
         U["Your upload<br/>CSV / TSV / Parquet"]
-        G["Synthetic retail<br/>ledger (seed 42)"]
+        G["Sample bank<br/>data"]
     end
-    subgraph Medallion["Medallion pipeline · DuckDB, out of core"]
-        B["Bronze<br/>typed Parquet + row ids"]
-        DC{{"Data contract<br/>21 checks"}}
-        S["Silver<br/>features + SQL controls"]
-        M["Models<br/>HistGBM × 2 + IForest<br/>time split · prior correction"]
-        GO["Gold<br/>scores · tiers · rationale"]
-        E["Evaluation<br/>CIs · curves · ablation"]
+    subgraph Steps["The steps"]
+        B["1. Read in<br/>raw copy, rows numbered"]
+        DC{{"2. Quality checks<br/>21 checks"}}
+        S["3. Clean up + rules<br/>add details, apply rules"]
+        M["4. AI<br/>learns fraud patterns"]
+        GO["5. Risk scores<br/>risk level + reason"]
+        E["6. Accuracy test<br/>on unseen days"]
     end
-    subgraph Serve
-        C["Streamlit console<br/>9 pages"]
-        A["FastAPI<br/>/score /query /explain"]
-        L["Ollama copilot<br/>local only"]
+    subgraph Out["Where you see it"]
+        C["The app<br/>9 pages"]
+        A["Scoring service<br/>for other systems"]
+        L["Private AI assistant<br/>on your computer"]
     end
     P & U --> B --> DC --> S --> M --> GO --> E
     G --> S
     GO & E --> C & A
-    L -. grounded facts only .-> C & A
+    L -. checked facts only .-> C & A
 ```
 
-**Data engineering**
-- **Out of core.** DuckDB runs with a 1.5 GB memory cap and spills to disk. Scoring streams 400k-row batches through a Parquet writer. The full ledger never sits in pandas.
-- **Data contract.** 21 checks on raw data cover lineage IDs, completeness, domains, non-negative amounts, step range and ledger reconciliation. Errors block the run; warnings are reported. The one current warning is real: PaySim's payer ledger fails to reconcile on 39% of rows, a known simulator artefact.
-- **Incremental.** A SHA-256 source fingerprint plus a config hash skip unchanged stages. `--force` rebuilds and `--evaluate-only` re-scores the evaluation alone.
-- **Reproducible.** `manifest.json` records the source hash, config hash, library versions, per-stage rows and seconds, and every artefact.
+1. **Read in.** The file is copied in as-is and every row gets a number, so any result can be traced back to its source line.
+2. **Quality checks.** 21 checks look for blank values, impossible amounts, unknown payment types and balances that don't add up. A failed check stops everything; a warning is just reported. The one warning today is real: in PaySim, the sender's balance doesn't add up on 39% of rows, a known quirk of the example data.
+3. **Clean up and apply the rules.** Useful details are added (for example, how many payments the receiver got in the last 24 hours), and the four rules are applied.
+4. **The AI learns.** It learns what fraud looks like from the earliest days only.
+5. **Risk scores.** Every payment gets a score from 0 to 100. If a rule was broken, the score mixes how badly it was broken with the AI's view; if not, it is based on the AI alone, slightly discounted. Scores of 85 and above are Critical, 65 and above High, and 40 and above Medium.
+6. **Accuracy test.** The results are measured on the later days the AI never saw.
 
-**Modelling**
-- **Out-of-time split** by simulation hour: train ≤ step 300, validate ≤ 360, test after that. Nothing from the test window touches training or threshold choice.
-- **10% negative sampling with an exact prior correction**, so scores read as calibrated probabilities (test Brier score 0.00001).
-- **Two gradient-boosting models.** One uses all 21 features; the other uses only the 12 behavioural ones, as the leakage-safe benchmark. An **Isolation Forest** adds an unsupervised view.
-- **Triage fusion.** When a control fires, the score is `0.6 × rule severity + 0.4 × model`; otherwise it is `0.9 × model`. Tiers are Critical ≥ 85, High ≥ 65 and Medium ≥ 40.
-- **Recipient features use only past and same-hour activity.** No future information leaks into a score.
+Every flagged payment gets a reason a reviewer can file as-is:
 
-Every case gets a rationale an auditor can file as-is:
+> *CRITICAL risk (score 100/100). Account emptied: the sender's whole $181,000.00 balance left in one transfer; Money never arrived: receiver C553264065 never received the $181,000.00; AI fraud score 100/100. Next step: Freeze outgoing payments and pass to the fraud team within the hour; consider reporting it to the authorities.*
 
-> *CRITICAL (triage 100/100). Account drain: the payer's entire $181,000.00 balance left in one TRANSFER; Ledger break: recipient C553264065 was not credited the $181,000.00; Fraud model score 100/100. Action: Freeze outbound funds and escalate to the fraud team within 1h; assess for SAR filing.*
+<details>
+<summary><b>For technical readers</b></summary>
 
-**Serving.** The API scores raw transactions through the **same SQL feature definition** the pipeline trained on, so training and serving cannot drift apart.
+- **Data handling.** DuckDB processes data out of core with a 1.5 GB memory cap, spilling to disk. Scoring streams 400k-row batches into Parquet, and the full ledger is never held in pandas. The layers are bronze, silver and gold Parquet with atomic writes.
+- **Caching and repeatability.** A SHA-256 fingerprint of the source file plus a settings hash lets the pipeline skip unchanged steps (`--force` rebuilds, `--evaluate-only` re-runs only the evaluation). `manifest.json` records the hashes, library versions, and rows and seconds for each step.
+- **Modelling.**
+  - Out-of-time split by simulation hour: train up to step 300, validate up to 360, test after that.
+  - 10% negative sampling with an exact prior correction, so the probabilities stay calibrated (test Brier score 0.00001).
+  - Two HistGradientBoosting models: all 21 features, and the 12 behavioural features as the leakage-safe benchmark. An Isolation Forest gives an unsupervised view.
+  - Combined score: `0.6 × rule severity + 0.4 × model` when a rule fires; `0.9 × model` otherwise.
+- **Evaluation.** Precision, recall and F1 come with 2,000-resample bootstrap 95% intervals. Also reported: PR and ROC curves, calibration, review-capacity curves, permutation importance, and a leakage ablation (PR-AUC 1.0000 with balance fields vs 0.5429 without; ROC-AUC 0.976).
+- **No training/serving skew.** The API scores raw transactions with the same SQL feature definitions the models were trained on. Recipient features use only past and same-hour activity.
+- **Question parsing.** A deterministic parser produces a typed `QuerySpec`, which is checked against an allow-list and compiled to SQL with escaped literals. The local model is used only as a fallback, and its JSON output goes through the same validator plus grounding.
+
+</details>
 
 ---
 
-## Quick start
+## Getting started
 
 ```bash
 python run_app.py
@@ -218,91 +237,85 @@ python run_app.py
 
 One command, on Windows, macOS or Linux. It:
 
-1. creates a virtual environment and installs dependencies (first run only)
-2. builds the synthetic demo dataset (~9 s)
-3. **builds the PaySim run if its CSV is in `dataset/`** (~8 min once, cached afterwards)
-4. reports whether the local copilot is available
-5. opens the console at `http://localhost:8501`
+1. sets up everything it needs (first run only)
+2. creates the sample bank data (about 9 seconds)
+3. **prepares the PaySim data if its file is in the `dataset/` folder** (a few minutes the first time, instant after that)
+4. tells you whether the private AI assistant is available
+5. opens the app in your browser at `http://localhost:8501`
 
-| Option | Effect |
+| Option | What it does |
 |---|---|
-| `--refresh` | Rebuild the demo dataset |
-| `--skip-paysim` | Don't build PaySim even if the CSV is present |
-| `--test` | Install test tools and run the suite first |
-| `--port 8502` / `--no-browser` | Serve elsewhere / headless |
+| `--refresh` | Re-create the sample bank data |
+| `--skip-paysim` | Don't prepare PaySim, even if its file is there |
+| `--test` | Run the automated tests first |
+| `--port 8502` / `--no-browser` | Use a different port / don't open a browser |
 
 ### 1. Get the PaySim data (free)
 
-Download **[Synthetic Financial Datasets For Fraud Detection](https://www.kaggle.com/datasets/ealaxi/paysim1)** from Kaggle (free account), unzip it and put the CSV in `dataset/`. Any file name works: the pipeline finds it by its header. Or build it directly:
+Download **[Synthetic Financial Datasets For Fraud Detection](https://www.kaggle.com/datasets/ealaxi/paysim1)** from Kaggle (free account), unzip it and put the CSV file in the `dataset/` folder. Any file name works, because the project recognises the file by its columns. Or prepare it yourself:
 
 ```bash
-python -m src.paysim                       # bronze → contract → silver → models → gold → evaluation
-python -m src.paysim --evaluate-only       # re-run only the evaluation
+python -m src.paysim                       # every step, from reading in to the accuracy test
+python -m src.paysim --evaluate-only       # redo only the accuracy test
 python -m src.paysim --source other.csv --mode score --models data/paysim/models --out data/uploads/other
 ```
 
-### 2. Turn on the local copilot (optional, free)
+### 2. Turn on the private AI assistant (optional, free)
 
 ```bash
-# install Ollama from https://ollama.com, then:
+# install the free Ollama app from https://ollama.com, then:
 ollama pull qwen2.5:3b
 ```
 
-The console finds it automatically. You can set `OLLAMA_MODEL` to use another installed model, `OLLAMA_HOST` for a different local port, or `OLLAMA_DISABLED=1` to force the deterministic fallbacks.
-
-### 3. Or run everything in containers
-
-```bash
-docker compose up -d --build          # console :8501 · API :8000 · Ollama :11434
-docker compose run --rm ollama-pull   # download the model into the Ollama volume (once)
-docker compose run --rm paysim        # build the PaySim run from ./dataset
-```
+The app finds it automatically. You can set `OLLAMA_MODEL` to use another AI you have installed, `OLLAMA_HOST` for a different port on your computer, or `OLLAMA_DISABLED=1` to always use the ready-made answers.
 
 <details>
-<summary><b>Make targets and manual setup</b></summary>
+<summary><b>Setting up by hand</b></summary>
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
 
-make demo      # synthetic retail ledger → controls → triage
-make paysim    # PaySim medallion run
-make app       # Streamlit console :8501
-make api       # FastAPI :8000 (OpenAPI docs at /docs)
-make test      # 248 tests, fixtures only, under two minutes
-make lint      # ruff
+make demo      # sample bank data → rules → risk scores
+make paysim    # prepare the PaySim data
+make app       # the app, on port 8501
+make api       # the scoring service, on port 8000 (documentation at /docs)
+make test      # 249 tests, no downloads needed, under two minutes
+make lint      # tidy-code checks
 ```
 
-Without `make`, run the command after each target in the [Makefile](Makefile), or use `./run.sh [--paysim] [--app]`.
+Without `make`, run the command listed for each target in the [Makefile](Makefile), or use `./run.sh [--paysim] [--app]`.
 
 </details>
 
 ---
 
-## Bring your own data
+## Use your own data
 
-Upload a file on **Your Data**, or put a large one in `dataset/` and ingest it from disk.
+Upload a file on the **Your Data** page, or put a very large one in the `dataset/` folder and load it from there.
 
-- **PaySim-shaped files** go through the full medallion pipeline. They are scored with the trained models, or used to train new ones if they carry `isFraud`.
-- **Any other transaction table** needs only an account, a timestamp and an amount column, under any names. Headers such as `Customer No`, `Posting Date` and `Trans Amount` are mapped automatically, and every field can be overridden. Mixed timestamp formats, invalid rows and duplicate IDs are handled with warnings.
-- **Labels are optional.** A 0/1 column such as `Is Fraud` unlocks precision, recall and the Model Lab.
-- **Files stay on your machine**, under `data/uploads/`. They can be deleted from the *Your datasets* tab.
+- **Any list of payments works.** It only needs columns for the account, the date and time, and the amount, whatever they are called. Common names such as `Customer No`, `Posting Date` and `Trans Amount` are matched for you, and you can change any match. Mixed date formats, broken rows and repeated IDs are handled, with a warning.
+- **PaySim-style files** go through all the steps, either checked by the AI that is already trained or used to teach a new one (if the file says which payments were fraud).
+- **Knowing the real fraud is optional.** If your file has a 0/1 column such as `Is Fraud`, you also get the accuracy results.
+- **Your files stay on your computer**, in `data/uploads/`, and can be deleted from the *Your data* tab.
 
 ---
 
-## API
+## Scoring service (for other systems)
+
+Other programs can send payments to Fraud Check and get risk scores back.
 
 ```bash
-uvicorn src.api:app --port 8000     # interactive docs at http://localhost:8000/docs
+uvicorn src.api:app --port 8000     # interactive documentation at http://localhost:8000/docs
 ```
 
-| Endpoint | Purpose |
+| Address | What it does |
 |---|---|
-| `GET /health` | Service, model and copilot status |
-| `GET /datasets` · `/datasets/{id}/metrics` · `/datasets/{id}/quality` | The registry, evaluation and data-contract results |
-| `POST /score` | Score up to 10,000 raw PaySim-shaped transactions (schema-validated, unknown fields rejected) |
-| `POST /query` | A plain-English question in; spec, SQL, summary and rows out |
-| `POST /explain` | A case narrative for one transaction ID |
+| `GET /health` | Is the service running, and is the AI available? |
+| `GET /datasets` · `/datasets/{id}/metrics` · `/datasets/{id}/quality` | The available data, its accuracy results and its quality checks |
+| `POST /score` | Score up to 10,000 PaySim-style payments (anything unexpected is rejected) |
+| `POST /query` | Send a plain-English question; get the matching payments and a summary |
+| `POST /explain` | Get a case write-up for one payment ID |
 
 ```bash
 curl -s localhost:8000/score -H "content-type: application/json" -d '{"transactions": [{
@@ -312,67 +325,66 @@ curl -s localhost:8000/score -H "content-type: application/json" -d '{"transacti
 ```
 
 ```json
-{"risk_tier": "Critical", "triage_score": 100.0, "controls": ["Account Drain", "Recipient Not Credited"],
- "priority": true, "audit_reason": "CRITICAL (triage 100/100). Account drain: the payer's entire $181,000.00 ..."}
+{"risk_tier": "Critical", "triage_score": 100.0, "controls": ["Account emptied", "Money never arrived"],
+ "priority": true, "audit_reason": "CRITICAL risk (score 100/100). Account emptied: the sender's whole $181,000.00 ..."}
 ```
 
-On the full ledger, `/query` answers in 0.5–3 s, and `/score` handles 1,000 transactions in about 0.4 s.
+Across all 6.36 million payments, a question is answered in 0.5 to 3 seconds, and 1,000 payments are scored in about 0.4 seconds.
 
 ---
 
-## Quality
+## How we know it works
 
-**248 tests, all offline, under two minutes.** They need no downloads: fixtures generate the retail ledger and a PaySim-shaped sample in temp directories, and the local model is mocked.
+**249 automated tests, run on your computer in under two minutes, with no downloads.** They create their own sample data, and the AI is simulated.
 
-| Suite | Tests | What it proves |
+| Test file | Tests | What it checks |
 |---|---:|---|
-| `test_pipeline.py` | 53 | Controls fire exactly at their boundaries, duplicate-ID safety, NaN-safe scoring, atomic writes, byte-identical re-runs |
-| `test_query_engine.py` | 39 | Prompt parsing for both control packs, strict validation, injection-safe SQL, explanations for empty results |
-| `test_console.py` | 39 | **Every page renders headlessly against every kind of dataset** (demo, PaySim, upload); lineage DOT validity; briefing caveats |
-| `test_llm.py` | 27 | Local-only host policy, parser-first routing, grounding of invented values, streaming and fallbacks |
-| `test_paysim.py` | 27 | Medallion stages, the contract blocking bad loads, the time split, cache hits, train/serve parity, source discovery |
-| `test_ui.py` | 20 | Filter semantics, every chart in both themes, selection sync, HTML escaping |
-| `test_schema.py` | 16 | File formats, header mapping, messy timestamps, label coercion |
-| `test_simulate.py` | 15 | The baseline scenario reproduces the pipeline exactly; every lever moves results the right way |
-| `test_api.py` | 12 | Request validation, scoring, queries, explanations and error codes |
+| `test_pipeline.py` | 53 | Rules fire exactly at their limits, repeated IDs are handled, scores never break, re-runs give identical results |
+| `test_query_engine.py` | 40 | Questions are understood for both kinds of data, unsafe input is rejected, and empty results are explained |
+| `test_console.py` | 39 | **Every page opens correctly with every kind of data** (sample, PaySim, upload) |
+| `test_llm.py` | 27 | The AI must be on this computer, made-up numbers are removed, and ready-made answers work |
+| `test_paysim.py` | 27 | Each step, quality checks stopping bad files, the fair time split, skipping unchanged steps, finding the PaySim file |
+| `test_ui.py` | 20 | Filters, every chart in both looks, and safe display of any text |
+| `test_schema.py` | 16 | File types, column matching, messy dates |
+| `test_simulate.py` | 15 | *Try Changes* matches the real results at the original settings, and every setting moves results the right way |
+| `test_api.py` | 12 | The scoring service accepts good requests and rejects bad ones |
 
-The CI pipeline runs ruff, the suite on Python 3.10–3.13, and a Docker build with an API health check. Pre-commit runs the same lint locally.
+Every push runs the tidy-code checks and the tests on Python 3.10 to 3.13. The same checks can run on your computer before each commit.
 
 ---
 
-## Project structure
+## What's in the folder
 
 ```
-├── app.py                     # Streamlit console: bootstrap + navigation
-├── run_app.py                 # one-command launcher (any OS)
+├── app.py                     # the app: start-up and page menu
+├── run_app.py                 # one command to set up and start everything
 ├── src/
-│   ├── paysim/                # medallion pipeline: ingest, transform (SQL), models, serve, simulate, sample
-│   ├── api.py                 # FastAPI service
-│   ├── llm.py                 # local Ollama client: NLQ routing, grounding, briefings, narratives
-│   ├── query_engine.py        # prompt → validated QuerySpec → DuckDB SQL
-│   ├── quality.py             # data contracts
-│   ├── evaluation.py          # bootstrap CIs, curves, calibration, capacity, importance
-│   ├── packs.py               # control packs (retail, mobile money): the engine is metadata-driven
-│   ├── registry.py            # dataset discovery: demo, PaySim, uploads
-│   └── generate_data.py · schema.py · rules.py · model.py · pipeline.py · simulate.py   # retail engine
+│   ├── paysim/                # the PaySim steps: read in, rules, AI, scoring, Try Changes, sample file
+│   ├── api.py                 # scoring service for other systems
+│   ├── llm.py                 # private AI assistant (Ollama on this computer)
+│   ├── query_engine.py        # plain-English question → checked conditions → database query
+│   ├── quality.py             # data quality checks
+│   ├── evaluation.py          # accuracy results and likely ranges
+│   ├── packs.py               # the rules for each kind of data (bank cards, mobile money)
+│   ├── registry.py            # finds the available data: sample, PaySim, uploads
+│   └── generate_data.py · schema.py · rules.py · model.py · pipeline.py · simulate.py   # sample bank data
 ├── ui/
-│   ├── views/                 # one module per page
-│   ├── context.py             # dataset loading, sidebar, shared state
-│   ├── charts.py · lab_charts.py · components.py · theme.py · filters.py · state.py
-├── tests/                     # 248 tests across nine suites
-├── docs/                      # screenshots, model card
-├── Dockerfile · docker-compose.yml · Makefile · pyproject.toml · .github/workflows/ci.yml
-└── data/ · dataset/           # generated artefacts and raw downloads (gitignored)
+│   ├── views/                 # one file per page
+│   └── context.py · charts.py · lab_charts.py · components.py · theme.py · filters.py · state.py
+├── tests/                     # 249 automated tests
+├── docs/                      # screenshots and the AI report
+├── Makefile · pyproject.toml · .github/workflows/ci.yml
+└── data/ · dataset/           # created results and downloaded files (not stored in git)
 ```
 
 ---
 
-## Limitations and next steps
+## Limits and next steps
 
-- **PaySim is simulated.** Its absolute numbers describe the method, not production performance. The behaviour-only benchmark is the figure to quote.
-- **The mule fan-in control is weak on PaySim** (0.06% precision). Recipients in the simulator rarely behave like real mule accounts. Graph features over payer-recipient networks are the natural next step.
-- **Feedback loop.** Analyst dispositions from the case queue could train a supervised re-ranker, and drift monitoring could trigger threshold recalibration.
-- **Governance.** The What-If lab and model card are built for SR 11-7-style model-risk review; sign-off workflows would sit on top.
+- **PaySim is made-up data.** Its numbers show how the method works, not how it would do at a real bank. Quote the "no balance data" results.
+- **The money-mule rule is weak on PaySim** (fewer than 1 in 1,000 alerts are fraud), because receiving accounts in the example data rarely behave like real mule accounts. Looking at networks of who pays whom is the natural next step.
+- **Learning from reviewers.** Reviewers' decisions could be used to keep improving the order of the list, with automatic warnings when patterns change.
+- **Sign-off.** *Try Changes* and the AI report are built for formal model reviews at banks; approval steps could be added on top.
 
 ---
 

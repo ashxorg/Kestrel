@@ -46,7 +46,7 @@ def header(title: str, subtitle: str, pills: list[tuple[str, str]]) -> str:
         for text, cls in pills
     )
     return (
-        '<div class="hdr-row"><div class="hdr-logo">CT</div>'
+        '<div class="hdr-row"><div class="hdr-logo">FC</div>'
         f'<div><div class="hdr-title">{escape(title)}</div><div class="hdr-sub">{escape(subtitle)}</div></div>'
         f'<div class="hdr-meta">{pill_html}</div></div>'
     )
@@ -95,8 +95,8 @@ def page_hero(title: str, subtitle: str, kicker: str = "") -> str:
 
 
 def sidebar_brand() -> str:
-    return ('<div class="side-brand"><div class="hdr-logo">CT</div><div><div class="side-title">Control Testing'
-            '</div><div class="side-sub">Audit · Fraud · Model risk</div></div></div>')
+    return ('<div class="side-brand"><div class="hdr-logo">FC</div><div><div class="side-title">Fraud Check'
+            '</div><div class="side-sub">Find risky payments, fast</div></div></div>')
 
 
 def stat_rows(items: list[tuple[str, str]]) -> str:

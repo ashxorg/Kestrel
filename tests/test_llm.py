@@ -92,8 +92,8 @@ class TestDiscovery:
         monkeypatch.setenv("OLLAMA_ALLOW_REMOTE", "1")
         assert llm.status(refresh=True).available
 
-    def test_compose_service_host_is_local(self, monkeypatch):
-        monkeypatch.setenv("OLLAMA_HOST", "http://ollama:11434")
+    def test_loopback_address_is_local(self, monkeypatch):
+        monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:11434")
         monkeypatch.setattr(llm.urllib.request, "urlopen", _server("{}"))
         assert llm.status(refresh=True).available
 
@@ -139,7 +139,7 @@ class TestInterpret:
         assert out.source == "llm"
         assert out.spec.rules == ["drain", "mule"] and out.spec.categories == ["TRANSFER"]
         assert out.spec.accounts == [] and out.spec.date_from is None and out.spec.conditions == []
-        assert "Guardrail" in out.detail
+        assert "Safety check" in out.detail
 
     def test_grounding_keeps_stated_literals(self):
         spec = llm.QuerySpec(conditions=[("amount", ">", 2_000_000.0)], accounts=["C42"], date_from="2026-10-05")
@@ -181,12 +181,12 @@ class TestInterpret:
 
 ROW = {"txn_id": "PS00000042", "timestamp": "2026-10-20 03:00:00", "account_id": "C1", "counterparty_id": "C2",
        "amount": 181000.0, "merchant_category": "TRANSFER", "risk_tier": "Critical", "triage_score": 97.0,
-       "ml_fraud_score": 99.1, "rules_triggered": "Account Drain", "audit_reason": "CRITICAL (triage 97/100).",
+       "ml_fraud_score": 99.1, "rules_triggered": "Account emptied", "audit_reason": "CRITICAL risk (score 97/100).",
        "secret_column": "do not leak"}
 METRICS = {"dataset": {"name": "PaySim", "transactions": 1000, "start": "2026-10-01", "end": "2026-10-31",
                        "ground_truth_anomalies": 10},
-           "comparison": [{"approach": "Static SQL Rules", "precision": 0.5, "recall": 0.9, "f1": 0.64, "flagged": 18},
-                          {"approach": "Combined Triage", "precision": 0.9, "recall": 0.8, "f1": 0.85, "flagged": 9}],
+           "comparison": [{"approach": "Fixed rules", "precision": 0.5, "recall": 0.9, "f1": 0.64, "flagged": 18},
+                          {"approach": "Combined score", "precision": 0.9, "recall": 0.8, "f1": 0.85, "flagged": 9}],
            "queue": {"static_rules_queue": 18, "triage_priority_queue": 9, "queue_reduction_pct": 50.0,
                      "analyst_hours_saved": 0.75},
            "risk_tiers": {"Critical": {"count": 5}, "High": {"count": 4}, "Medium": {"count": 20},
@@ -205,7 +205,8 @@ class TestNarratives:
     def test_case_narrative_fallback(self, monkeypatch):
         _offline(monkeypatch)
         text, source = llm.narrate_case(ROW, MOBILE_MONEY)
-        assert source == "rules" and "PS00000042" in text and "$181,000.00" in text and "Account Drain" in text
+        assert source == "rules" and "PS00000042" in text and "$181,000.00" in text
+        assert "Rules broken: Account emptied" in text
 
     def test_streaming(self, monkeypatch):
         monkeypatch.setattr(llm.urllib.request, "urlopen", _server(stream_parts=["Hello ", "world"]))
@@ -215,7 +216,7 @@ class TestNarratives:
     def test_briefing_fallback_uses_metrics(self, monkeypatch):
         _offline(monkeypatch)
         text, source = llm.executive_briefing(METRICS)
-        assert source == "rules" and "1,000 transactions" in text and "90.0%" in text
+        assert source == "rules" and "1,000 payments" in text and "90.0%" in text
 
     def test_question_answering(self, monkeypatch):
         seen = {}

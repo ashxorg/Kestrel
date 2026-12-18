@@ -1,5 +1,5 @@
 """
-Transaction Control-Testing Console.
+Fraud Check: spot risky payments with simple rules and AI.
 
     streamlit run app.py          (or: python run_app.py)
 
@@ -17,18 +17,18 @@ from src import llm
 from ui import context, state, theme
 from ui.views import byod, copilot, entity, investigate, model_lab, overview, pipeline, queue, whatif
 
-st.set_page_config(page_title="Control-Testing Console", page_icon=":material/account_balance:", layout="wide",
+st.set_page_config(page_title="Fraud Check", page_icon=":material/account_balance:", layout="wide",
                    initial_sidebar_state="expanded")
 
 PAGES = [  # (key, module, title, icon, url path)
     ("overview", overview, "Overview", ":material/space_dashboard:", "overview"),
-    ("investigate", investigate, "Investigate", ":material/manage_search:", "investigate"),
-    ("queue", queue, "Case Queue", ":material/fact_check:", "queue"),
-    ("entity", entity, "Entity 360", ":material/person_search:", "entity"),
-    ("lab", model_lab, "Model Lab", ":material/biotech:", "model-lab"),
-    ("whatif", whatif, "What-If", ":material/tune:", "what-if"),
-    ("pipeline", pipeline, "Pipeline & Quality", ":material/account_tree:", "pipeline"),
-    ("copilot", copilot, "AI Copilot", ":material/auto_awesome:", "copilot"),
+    ("investigate", investigate, "Ask a Question", ":material/manage_search:", "investigate"),
+    ("queue", queue, "Review List", ":material/fact_check:", "queue"),
+    ("entity", entity, "Account Lookup", ":material/person_search:", "entity"),
+    ("lab", model_lab, "How Accurate?", ":material/biotech:", "model-lab"),
+    ("whatif", whatif, "Try Changes", ":material/tune:", "what-if"),
+    ("pipeline", pipeline, "Data Checks", ":material/account_tree:", "pipeline"),
+    ("copilot", copilot, "AI Assistant", ":material/auto_awesome:", "copilot"),
     ("byod", byod, "Your Data", ":material/upload_file:", "your-data"),
 ]
 SLUGS = [p[4] for p in PAGES]
@@ -64,7 +64,7 @@ nav = st.navigation(list(pages.values()), position="top")
 
 if ctx is not None:
     status = llm.status()
-    context.header(ctx, f"Copilot · {status.model}" if status.available else "Copilot offline (fallbacks on)")
+    context.header(ctx, f"AI assistant · {status.model}" if status.available else "AI assistant off (basic answers on)")
 nav.run()
 
 state.persist_session(context.PERSIST_KEYS)

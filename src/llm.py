@@ -22,8 +22,8 @@ Guardrails
 * Narratives are grounded: the model sees only a fact sheet built from the row or
   the metrics file and is told to use no other numbers. User text is fenced and
   length-capped; temperature is 0.
-* The host must be local (localhost / loopback / the docker-compose `ollama`
-  service) unless OLLAMA_ALLOW_REMOTE=1 is set explicitly.
+* The host must be this machine (localhost / loopback) unless
+  OLLAMA_ALLOW_REMOTE=1 is set explicitly.
 
 Environment variables
     OLLAMA_HOST          default http://localhost:11434
@@ -52,7 +52,7 @@ from src.query_engine import CHANNELS, LABELS, OPS, TIERS, QuerySpec, parse_prom
 log = logging.getLogger(__name__)
 
 DEFAULT_HOST = "http://localhost:11434"
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "ollama", "host.docker.internal"}
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 MODEL_PREFERENCE = ("qwen2.5", "qwen3", "llama3.2", "llama3.1", "llama3", "phi4", "phi3", "gemma3",
                     "gemma2", "mistral")
 MAX_PROMPT_CHARS = 500
@@ -138,15 +138,15 @@ def status(refresh: bool = False) -> OllamaStatus:
             models = [m["name"] for m in json.loads(resp.read().decode("utf-8")).get("models", [])]
         model = pick_model(models)
         if model:
-            st = OllamaStatus(True, h, model, models, f"Local model {model} via Ollama.")
+            st = OllamaStatus(True, h, model, models, f"The AI ({model}) is running on this computer.")
         elif models:
             st = OllamaStatus(False, h, None, models,
-                              f"OLLAMA_MODEL={os.environ.get('OLLAMA_MODEL')} is not installed.")
+                              f"The chosen AI (OLLAMA_MODEL={os.environ.get('OLLAMA_MODEL')}) is not installed.")
         else:
-            st = OllamaStatus(False, h, None, [], "Ollama is running but no model is installed. "
+            st = OllamaStatus(False, h, None, [], "Ollama is running but no AI is installed yet. "
                                                   "Run: ollama pull qwen2.5:3b")
     except _ERRORS as exc:
-        st = OllamaStatus(False, h, detail=f"Ollama not reachable at {h} ({type(exc).__name__}). "
+        st = OllamaStatus(False, h, detail=f"The free Ollama app isn't running at {h} ({type(exc).__name__}). "
                                            "Start it with `ollama serve`.")
     _STATUS_CACHE[h] = (time.monotonic(), st)
     return st
@@ -278,15 +278,15 @@ def ground_spec(spec: QuerySpec, prompt: str) -> list[str]:
         val = getattr(spec, key)
         if val and val not in prompt:
             setattr(spec, key, None)
-            notes.append(f"dropped invented {key.replace('_', ' ')} {val}")
+            notes.append(f"ignored a {key.replace('_', ' ')} ({val}) that wasn't in the question")
     kept = [a for a in spec.accounts if a.lower() in low]
     if len(kept) != len(spec.accounts):
-        notes.append("dropped account ids not in the question")
+        notes.append("ignored account IDs that weren't in the question")
         spec.accounts = kept
     numbers, words = _prompt_numbers(prompt), bool(_NUMBER_WORDS.search(prompt))
     conds = [c for c in spec.conditions if words or any(abs(c[2] - n) < 1e-6 for n in numbers)]
     if len(conds) != len(spec.conditions):
-        notes.append("dropped thresholds not stated in the question")
+        notes.append("ignored numbers that weren't in the question")
         spec.conditions = conds
     if spec.top_n and not (words or float(spec.top_n) in numbers) and spec.top_n != 10:
         spec.top_n = 10
@@ -314,13 +314,14 @@ def interpret(prompt: str, use_llm: bool = True, pack: Pack = RETAIL, prefer_llm
         dropped = ground_spec(spec, prompt)
     except (*_ERRORS, ConnectionError, json.JSONDecodeError) as exc:
         log.warning("Local model interpretation failed, using deterministic parser: %s", exc)
-        return Interpretation(parsed, "rules", "Local model unavailable or off-schema - used the deterministic parser.")
+        return Interpretation(parsed, "rules",
+                              "The AI wasn't available or gave an unusable answer, so the basic search was used.")
     if spec.intent == "filter" and not spec.has_filters() and spec.limit is None and not spec.exceptions_only:
-        return Interpretation(parsed, "rules", "Neither the parser nor the local model found filters - "
-                                               "showing the highest-risk exceptions.")
-    detail = f"Interpreted by {status().model} (local), validated by the schema and grounded in the prompt."
+        return Interpretation(parsed, "rules", "Neither the basic search nor the AI could pick out what to "
+                                               "search for - here are the riskiest flagged payments.")
+    detail = f"Understood by the AI on this computer ({status().model}), then double-checked against your question."
     if dropped:
-        detail += " Guardrail: " + "; ".join(dropped) + "."
+        detail += " Safety check: " + "; ".join(dropped) + "."
     return Interpretation(spec, "llm", detail)
 
 
@@ -328,7 +329,9 @@ def interpret(prompt: str, use_llm: bool = True, pack: Pack = RETAIL, prefer_llm
 # Grounded narratives
 # --------------------------------------------------------------------------- #
 _NARRATIVE_RULES = ("Use ONLY the facts given. Do not invent amounts, names, dates or counts. "
-                    "Write plain business English for a compliance reviewer. No markdown headings.")
+                    "Write in plain, everyday English that anyone can understand: short sentences, no jargon, and "
+                    "no technical words such as precision, recall, triage, PR-AUC, model or feature names. "
+                    "Say 'risk score' for a score and 'rule' for a control. No markdown headings.")
 
 
 def _fmt(value) -> str:
@@ -356,11 +359,11 @@ def fallback_case_narrative(row: dict, pack: Pack = RETAIL) -> str:
     tier, score = row.get("risk_tier", "?"), row.get("triage_score", 0)
     who = row.get("account_id", "the payer")
     to = f" to {row['counterparty_id']}" if row.get("counterparty_id") else ""
-    lines = [f"{row.get('txn_id', 'This transaction')} - {tier} risk (triage {float(score):.0f}/100).",
-             f"{who} moved ${float(row.get('amount', 0)):,.2f}{to} via {row.get('merchant_category', 'n/a')} "
+    lines = [f"{row.get('txn_id', 'This payment')} - {tier} risk (risk score {float(score):.0f}/100).",
+             f"{who} sent ${float(row.get('amount', 0)):,.2f}{to} by {row.get('merchant_category', 'n/a')} "
              f"on {str(row.get('timestamp', ''))[:16]}."]
     if row.get("rules_triggered"):
-        lines.append(f"Controls breached: {row['rules_triggered']}.")
+        lines.append(f"Rules broken: {row['rules_triggered']}.")
     if row.get(pack.score_column) is not None:
         lines.append(f"{pack.score_label}: {float(row[pack.score_column]):.0f}/100.")
     if row.get("audit_reason"):
@@ -370,11 +373,12 @@ def fallback_case_narrative(row: dict, pack: Pack = RETAIL) -> str:
 
 def _case_messages(row: dict, pack: Pack) -> list[dict]:
     facts = json.dumps(case_facts(row, pack), default=_fmt, indent=1)
-    return [{"role": "system", "content": "You are a senior financial-crime investigator. " + _NARRATIVE_RULES},
+    return [{"role": "system", "content": "You are an experienced fraud investigator writing for someone with no "
+                                          "fraud or banking background. " + _NARRATIVE_RULES},
             {"role": "user", "content": (
-                f"Write a case narrative (3 short paragraphs, under 120 words) for this {pack.name} transaction: "
-                "1) what happened, 2) why it was flagged - cite the controls and scores, "
-                "3) recommended next steps proportionate to the risk tier.\n"
+                f"Write a short case write-up (3 short paragraphs, under 120 words) for this {pack.name} payment: "
+                "1) what happened, 2) why it was flagged - name the rules broken and the risk score, "
+                "3) what to do next, matching how serious the risk level is.\n"
                 f"FACTS (JSON):\n{facts}")}]
 
 
@@ -424,17 +428,19 @@ def metric_caveats(metrics: dict) -> list[str]:
     full = (abl.get("full_model") or {}).get("average_precision")
     beh = (abl.get("behaviour_only") or {}).get("average_precision")
     if full is not None and beh is not None and full - beh > 0.2:
-        out.append(f"Near-perfect scores (PR-AUC {full:.4f}) come from balance fields that encode how the "
-                   f"simulator injects fraud; a behaviour-only model reaches PR-AUC {beh:.4f}, a more realistic "
-                   "expectation for production data.")
+        out.append(f"The almost perfect results (overall score {full:.4f} out of 1) happen because the example "
+                   "data gives fraud away through the account balances. Without balance information the AI scores "
+                   f"{beh:.4f}, which is closer to what to expect with real bank data.")
     shift = ev.get("prior_shift")
     if isinstance(shift, (int, float)) and shift > 1.5:
-        out.append(f"The fraud rate in the test window is {shift:.1f}x the training window, so thresholds "
-                   "need monitoring and recalibration.")
+        out.append(f"There was {shift:.1f}x more fraud in the test days than in the days the AI learned from, so "
+                   "the settings need checking regularly.")
     if not metrics.get("has_labels", True):
-        out.append("The dataset has no fraud labels, so precision and recall cannot be measured.")
+        out.append("This data has no fraud labels (nothing says which payments were really fraud), so accuracy "
+                   "can't be measured.")
     if not out:
-        out.append("Results come from one historical period; monitor drift before relying on fixed thresholds.")
+        out.append("These results come from one period of time; keep checking them before relying on fixed "
+                   "settings.")
     return out
 
 
@@ -449,43 +455,44 @@ def briefing_findings(metrics: dict) -> dict[str, str]:
     """Verified, pre-worded findings. A small local model only rephrases these, so it
     never has to read nested JSON (where 3B models confuse rows and invent numbers)."""
     comp = {r["approach"]: r for r in metrics.get("comparison", [])}
-    tri, rules = comp.get("Combined Triage", {}), comp.get("Static SQL Rules", {})
+    tri, rules = comp.get("Combined score", {}), comp.get("Fixed rules", {})
     q, ds = metrics.get("queue", {}), metrics.get("dataset", {})
     out: dict[str, str] = {}
     if tri.get("precision") is not None and rules.get("precision") is not None:
-        out["Headline"] = (f"Across {ds.get('transactions') or 0:,} transactions, combined triage flags "
-                           f"{tri.get('flagged', 0):,} with precision "
-                           f"{tri['precision']:.1%} and recall {tri['recall']:.1%}; the static SQL rules alone flag "
-                           f"{rules.get('flagged', 0):,} with precision {rules['precision']:.1%} and recall "
-                           f"{rules['recall']:.1%}.")
+        out["In short"] = (f"Out of {ds.get('transactions') or 0:,} payments, the combined score flagged "
+                           f"{tri.get('flagged', 0):,}: {tri['precision']:.1%} of them were really fraud, and they "
+                           f"include {tri['recall']:.1%} of all the fraud. The fixed rules alone flagged "
+                           f"{rules.get('flagged', 0):,}: only {rules['precision']:.1%} were really fraud, though "
+                           f"they include {rules['recall']:.1%} of all the fraud.")
     else:
-        out["Headline"] = (f"{ds.get('transactions') or 0:,} transactions were scored; the data has no fraud labels, "
-                           f"so results are reported as alert volumes, not accuracy.")
+        out["In short"] = (f"{ds.get('transactions') or 0:,} payments were checked. The data doesn't say which were "
+                           "really fraud, so we can count alerts but not measure accuracy.")
     controls = [c for c in metrics.get("controls", []) if c.get("precision") is not None]
     if controls:
         best = max(controls, key=lambda c: (c["precision"] * c["recall"], c["flagged"]))
         noisy = max(controls, key=lambda c: c["flagged"])
-        out["Coverage"] = (f"The sharpest control is {best['label'].lower()} (precision {best['precision']:.0%}, "
-                           f"recall {best['recall']:.0%}); {noisy['label'].lower()} raises the most alerts "
-                           f"({noisy['flagged']:,}) at {noisy['precision']:.1%} precision.")
-    elif comp.get("Isolation Forest", {}).get("recall") is not None:
-        iso = comp["Isolation Forest"]
-        out["Coverage"] = (f"The Isolation Forest alone reaches recall {iso['recall']:.1%} at precision "
-                           f"{iso['precision']:.1%}; fusing it with the rules lifts precision to "
-                           f"{tri.get('precision', 0):.1%}.")
+        out["Rules"] = (f"The most reliable rule is \"{best['label'].lower()}\": {best['precision']:.0%} of its "
+                        f"alerts were really fraud and it caught {best['recall']:.0%} of all fraud. "
+                        f"\"{noisy['label']}\" raises the most alerts ({noisy['flagged']:,}), but only "
+                        f"{noisy['precision']:.1%} of them were fraud.")
+    elif comp.get("Unusual-activity detector", {}).get("recall") is not None:
+        iso = comp["Unusual-activity detector"]
+        out["Rules"] = (f"On its own, the unusual-activity detector catches {iso['recall']:.1%} of fraud, and "
+                        f"{iso['precision']:.1%} of its alerts are really fraud; combined with the rules, "
+                        f"{tri.get('precision', 0):.1%} of alerts are really fraud.")
     if q.get("static_rules_queue"):
-        text = (f"The review queue shrinks from {q['static_rules_queue']:,} rule alerts to "
-                f"{q.get('triage_priority_queue', 0):,} priority cases ({q.get('queue_reduction_pct', 0):.1f}% "
-                f"fewer), saving about {q.get('analyst_hours_saved', 0):,.0f} analyst hours "
-                + (f"over the {q['cycle_days']:g}-day test window" if q.get("cycle_days") else "per review cycle"))
+        text = (f"Staff would review {q.get('triage_priority_queue', 0):,} cases instead of "
+                f"{q['static_rules_queue']:,} rule alerts ({q.get('queue_reduction_pct', 0):.1f}% fewer), saving "
+                f"about {q.get('analyst_hours_saved', 0):,.0f} staff hours "
+                + (f"over the {q['cycle_days']:g} test days" if q.get("cycle_days") else "each review round"))
         if q.get("analyst_hours_saved_annualized"):
-            text += f", which annualises to about {q['analyst_hours_saved_annualized']:,.0f} hours"
+            text += f" - about {q['analyst_hours_saved_annualized']:,.0f} hours a year"
         if q.get("fraud_value_intercepted"):
-            text += f"; the priority queue holds {_money(q['fraud_value_intercepted'])} of fraud value"
+            text += f". Those cases contain {_money(q['fraud_value_intercepted'])} of fraud"
         out["Workload"] = text + "."
     caveats = metric_caveats(metrics)
     if caveats:
-        out["Caveat"] = caveats[0]
+        out["Watch out"] = caveats[0]
     return out
 
 
@@ -494,16 +501,18 @@ def fallback_briefing(metrics: dict) -> str:
 
 
 def executive_briefing(metrics: dict, stream: bool = False):
-    """Board-ready summary grounded in metrics.json. Returns (text|iterator, source)."""
+    """Plain summary for managers, grounded in metrics.json. Returns (text|iterator, source)."""
     if llm_enabled():
         try:
             findings = "\n".join(f"{k}: {v}" for k, v in briefing_findings(metrics).items())
-            msgs = [{"role": "system", "content": "You are a Chief Risk Officer's analyst. " + _NARRATIVE_RULES},
+            msgs = [{"role": "system", "content": "You write short, clear summaries for busy managers who are not "
+                                                  "experts. " + _NARRATIVE_RULES},
                     {"role": "user", "content": (
-                        "Rewrite these verified findings as an executive briefing for a board: one markdown bullet "
+                        "Rewrite these checked findings as a short summary anyone can follow: one markdown bullet "
                         "per finding, starting with its bold label. Keep every number exactly as written, keep each "
-                        "finding attached to the approach or control it names, and add no other numbers. "
-                        "Under 130 words.\n\nFINDINGS:\n" + findings)}]
+                        "finding attached to the approach or rule it names, and add no other numbers. Use full, "
+                        "friendly sentences. Start straight away with the first bullet - no title or heading. "
+                        "Under 130 words.\n\nFacts to rewrite:\n" + findings)}]
             if stream:
                 return chat_stream(msgs, max_tokens=260), "llm"
             return chat(msgs, max_tokens=260).strip(), "llm"
@@ -516,12 +525,14 @@ def answer_question(question: str, metrics: dict, stream: bool = False):
     """Answer a free-text question using only the metrics facts. Returns (text|iterator, source)."""
     question = (question or "").strip()[:MAX_PROMPT_CHARS]
     if not question:
-        return "Ask a question about this dataset's results.", "rules"
+        return "Ask a question about these results.", "rules"
     if llm_enabled():
         try:
             facts = json.dumps(metrics_facts(metrics), default=_fmt, indent=1)
             msgs = [{"role": "system", "content": (
-                        "Answer questions about a fraud-detection evaluation. " + _NARRATIVE_RULES
+                        "Answer questions about how well a fraud check worked, for someone who is not an expert. "
+                        "In the facts, 'precision' means the share of alerts that were really fraud and 'recall' "
+                        "means the share of all fraud that was caught. " + _NARRATIVE_RULES
                         + " If the facts do not contain the answer, say so in one sentence.")},
                     {"role": "user", "content": f"FACTS (JSON):\n{facts}\n\nQuestion: <<<{question}>>>"}]
             if stream:
@@ -529,5 +540,5 @@ def answer_question(question: str, metrics: dict, stream: bool = False):
             return chat(msgs, max_tokens=300).strip(), "llm"
         except (*_ERRORS, ConnectionError) as exc:
             log.warning("Q&A fell back: %s", exc)
-    return ("The local model is offline, so free-text answers are unavailable. Key facts: "
-            + fallback_briefing(metrics)), "rules"
+    return ("The AI on this computer isn't running, so it can't answer typed questions. Here are the key "
+            "facts instead:\n" + fallback_briefing(metrics)), "rules"

@@ -72,7 +72,7 @@ class SimulationResult:
     def row(self) -> dict:
         """One flat row for the scenario comparison table."""
         comp = {r["approach"]: r for r in self.metrics["comparison"]}
-        tri, ml = comp["Combined Triage"], comp["Isolation Forest"]
+        tri, ml = comp["Combined score"], comp["Unusual-activity detector"]
         q = self.metrics["queue"]
         tiers = self.metrics["risk_tiers"]
         return {

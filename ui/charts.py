@@ -16,8 +16,8 @@ from plotly.subplots import make_subplots
 
 from ui.theme import TIER_ORDER, TIER_SYMBOLS, Palette, plotly_layout, sequential_scale
 
-RULE_LABELS = {"rule_velocity_spike": "Velocity", "rule_amount_outlier": "Amount outlier",
-               "rule_structuring": "Structuring"}
+RULE_LABELS = {"rule_velocity_spike": "Burst of payments", "rule_amount_outlier": "Unusually large amount",
+               "rule_structuring": "Split payments under $10k"}
 
 
 def _short(text: str, n: int = 150) -> str:
@@ -30,7 +30,7 @@ def _short(text: str, n: int = 150) -> str:
 # --------------------------------------------------------------------------- #
 def scatter_amount_vs_ml(df: pd.DataFrame, p: Palette, highlight: set[str] | None = None,
                          max_low: int = 4_000, y_col: str = "ml_anomaly_score",
-                         y_label: str = "ML anomaly score (0-100)", max_points: int = 12_000) -> go.Figure:
+                         y_label: str = "Unusual-activity score (0-100)", max_points: int = 12_000) -> go.Figure:
     plot_df = df
     low = df["risk_tier"].astype(str) == "Low"
     if low.sum() > max_low:  # keep the browser responsive; all non-Low points always shown
@@ -60,13 +60,13 @@ def scatter_amount_vs_ml(df: pd.DataFrame, p: Palette, highlight: set[str] | Non
             hovertemplate=(
                 "<b>%{customdata[0]}</b> · %{customdata[1]}<br>"
                 "%{customdata[5]}<br>"
-                "Amount <b>$%{x:,.2f}</b> · Score %{y:.0f} · Triage <b>%{customdata[2]:.0f}</b><br>"
+                "Amount <b>$%{x:,.2f}</b> · Score %{y:.0f} · Risk score <b>%{customdata[2]:.0f}</b><br>"
                 "Controls: %{customdata[3]}<br>"
                 "<span style='font-size:11px'>%{customdata[4]}</span><extra>" + tier + "</extra>"
             ),
         ))
     fig.update_layout(**plotly_layout(p, 460, dragmode="lasso", clickmode="event+select"))
-    fig.update_xaxes(type="log", title_text="Transaction amount (USD, log scale)", tickprefix="$")
+    fig.update_xaxes(type="log", title_text="Payment amount (USD)", tickprefix="$")
     fig.update_yaxes(title_text=y_label, range=[-3, 103])
     return fig
 
@@ -90,15 +90,15 @@ def rule_breakdown(df: pd.DataFrame, p: Palette, rule_labels: dict[str, str] | N
         rows.append((label, tp, int(hit.sum()) - tp if has_gt else 0))
     ml_only = (df["rule_flag"] == 0) & _model_flag(df)
     tp = int((ml_only & (df["ground_truth_anomaly"] == 1)).sum()) if has_gt else int(ml_only.sum())
-    rows.append(("ML-only", tp, int(ml_only.sum()) - tp if has_gt else 0))
+    rows.append(("AI only", tp, int(ml_only.sum()) - tp if has_gt else 0))
     b = pd.DataFrame(rows, columns=["control", "confirmed", "fp"])
     b["total"] = b["confirmed"] + b["fp"]
     b = b.sort_values("total")
 
     fig = go.Figure()
-    series = [("confirmed", "Confirmed anomaly" if has_gt else "Flagged", p.accent)]
+    series = [("confirmed", "Real fraud" if has_gt else "Flagged", p.accent)]
     if has_gt:
-        series.append(("fp", "False positive", p.neutral))
+        series.append(("fp", "False alarm", p.neutral))
     for col, name, color in series:
         fig.add_bar(y=b["control"], x=b[col], name=name, orientation="h",
                     marker=dict(color=color, line=dict(color=p.surface, width=2)),
@@ -113,7 +113,7 @@ def rule_breakdown(df: pd.DataFrame, p: Palette, rule_labels: dict[str, str] | N
 
 def rule_overlap_heatmap(df: pd.DataFrame, p: Palette, rule_labels: dict[str, str] | None = None) -> go.Figure:
     """Co-occurrence counts between controls, the model flags and (if present) ground truth."""
-    cols = {**(rule_labels or RULE_LABELS), "ml_flag": "IForest flag"}
+    cols = {**(rule_labels or RULE_LABELS), "ml_flag": "Unusual activity"}
     if "gb_flag" in df.columns:
         cols["gb_flag"] = "Fraud model"
     if "ground_truth_anomaly" in df.columns:
@@ -150,7 +150,7 @@ def rule_overlap_heatmap(df: pd.DataFrame, p: Palette, rule_labels: dict[str, st
 # Time-series anomaly pulse
 # --------------------------------------------------------------------------- #
 def anomaly_pulse(df: pd.DataFrame, p: Palette, freq: str = "D", headline_col: str = "rule_structuring",
-                  headline_label: str = "Structuring") -> go.Figure:
+                  headline_label: str = "Split payments under $10k") -> go.Figure:
     """Exceptions per period by tier (top) and rolling 24h headline-control alerts (bottom)."""
     exc = df[df["is_exception"] == 1].copy()
     exc["period"] = pd.to_datetime(exc["timestamp"]).dt.floor(freq)
@@ -243,7 +243,7 @@ def benchmark_chart(metrics: dict, p: Palette) -> go.Figure:
                         marker_line=dict(color=p.surface, width=2), text=comp[col].map(lambda v: f"{v:.2f}"),
                         textposition="outside", textfont=dict(color=p.text_2, size=11),
                         hovertemplate="%{x}<br>" + name + ": <b>%{y:.3f}</b><extra></extra>", row=1, col=1)
-    colors = [p.accent if a == "Combined Triage" else p.neutral for a in comp["approach"]]
+    colors = [p.accent if a == "Combined score" else p.neutral for a in comp["approach"]]
     fig.add_bar(x=comp["label"], y=comp["flagged"], name="Cases", marker_color=colors, showlegend=False,
                 marker_line=dict(color=p.surface, width=2), text=comp["flagged"].map(lambda v: f"{v:,}"),
                 textposition="outside", textfont=dict(color=p.text_2, size=11), cliponaxis=False,
@@ -290,7 +290,7 @@ def account_timeline(acct: pd.DataFrame, p: Palette, selected_txn: str | None = 
                                  *[t[c].astype(str) if c in t else pd.Series("", index=t.index) for c in context]],
                                 axis=-1),
             hovertemplate=("<b>%{customdata[0]}</b> · %{x|%b %d %H:%M}<br>$%{y:,.2f} · %{customdata[3]} · "
-                           "%{customdata[4]}<br>Triage <b>%{customdata[1]:.0f}</b> · %{customdata[2]}"
+                           "%{customdata[4]}<br>Risk score <b>%{customdata[1]:.0f}</b> · %{customdata[2]}"
                            "<extra>" + tier + "</extra>"),
         )
     if selected_txn is not None and (acct["txn_id"] == selected_txn).any():
@@ -377,7 +377,7 @@ def top_accounts_bar(frame: pd.DataFrame, metric_col: str, metric_label: str, p:
         marker=dict(color=p.accent, line=dict(color=p.surface, width=2)),
         customdata=np.stack([f["priority_cases"], f["max_triage"]], axis=1),
         hovertemplate="<b>%{y}</b><br>" + metric_label + ": %{x:,.0f}<br>Priority cases: %{customdata[0]:,}"
-                      "<br>Peak triage: %{customdata[1]:.0f}<extra></extra>"))
+                      "<br>Highest risk score: %{customdata[1]:.0f}<extra></extra>"))
     fig.add_scatter(y=f[entity_col], x=f[metric_col], mode="text", showlegend=False, hoverinfo="skip",
                     text=[f"  {v:,.0f}" for v in f[metric_col]], textposition="middle right",
                     textfont=dict(color=p.text_2, size=11))
@@ -390,24 +390,26 @@ def threshold_tradeoff(curve: pd.DataFrame, p: Palette, current: float) -> go.Fi
     """Precision/recall (left, shared 0-1 scale) and queue size (right) vs the High cut-off."""
     labelled = curve["precision"].notna().any()
     fig = make_subplots(rows=1, cols=2, column_widths=[0.6, 0.4], horizontal_spacing=0.09,
-                        subplot_titles=("Priority-queue precision & recall" if labelled else "Labels unavailable",
-                                        "Priority-queue size"))
+                        subplot_titles=("Alerts that were fraud & fraud caught" if labelled
+                                        else "Known fraud not available",
+                                        "Cases to review"))
     if labelled:
-        for col, name, color in (("precision", "Precision", p.series[0]), ("recall", "Recall", p.series[1])):
+        for col, name, color in (("precision", "Alerts that were fraud", p.series[0]),
+                                 ("recall", "Fraud caught", p.series[1])):
             fig.add_scatter(x=curve["threshold"], y=curve[col], mode="lines", name=name,
                             line=dict(color=color, width=2),
-                            hovertemplate="High cut-off %{x:.0f}<br>" + name + ": <b>%{y:.1%}</b><extra></extra>",
+                            hovertemplate="High risk from %{x:.0f}<br>" + name + ": <b>%{y:.1%}</b><extra></extra>",
                             row=1, col=1)
     fig.add_scatter(x=curve["threshold"], y=curve["queue"], mode="lines", name="Cases", showlegend=False,
                     line=dict(color=p.accent, width=2), fill="tozeroy", fillcolor=p.accent_soft,
-                    hovertemplate="High cut-off %{x:.0f}<br>Cases: <b>%{y:,}</b><extra></extra>", row=1, col=2)
+                    hovertemplate="High risk from %{x:.0f}<br>Cases: <b>%{y:,}</b><extra></extra>", row=1, col=2)
     for col in (1, 2):
         fig.add_vline(x=current, line=dict(color=p.text_3, width=1, dash="dot"), row=1, col=col)
     layout = plotly_layout(p, 320, margin=dict(l=8, r=12, t=70, b=8), hovermode="x unified")
     layout["legend"] = {**layout["legend"], "y": 1.17}
     fig.update_layout(**{k: v for k, v in layout.items() if k not in ("xaxis", "yaxis")})
     fig.update_xaxes(gridcolor=p.grid, linecolor=p.axis, tickfont=dict(color=p.text_2, size=11),
-                     title_text="High-tier cut-off (triage score)", title_font=dict(color=p.text_2, size=11))
+                     title_text="High risk starts at (risk score)", title_font=dict(color=p.text_2, size=11))
     fig.update_yaxes(gridcolor=p.grid, linecolor=p.axis, tickfont=dict(color=p.text_2, size=11), zeroline=False)
     fig.update_yaxes(range=[0, 1.05], tickformat=".0%", row=1, col=1)
     fig.update_annotations(font=dict(color=p.text_2, size=12))
@@ -421,7 +423,7 @@ def scenario_comparison(rows: pd.DataFrame, p: Palette) -> go.Figure:
     fig = go.Figure(go.Bar(
         x=rows["Scenario"], y=rows["Priority queue"],
         marker=dict(color=[p.neutral] + [p.accent] * (len(rows) - 1), line=dict(color=p.surface, width=2)),
-        text=[f"{q:,}" + (f" · R {r:.0%}" if pd.notna(r) else "")
+        text=[f"{q:,}" + (f" · {r:.0%} caught" if pd.notna(r) else "")
               for q, r in zip(rows["Priority queue"], rows["Triage recall"], strict=False)],
         textposition="outside", textfont=dict(color=p.text_2, size=11),
         hovertemplate="<b>%{x}</b><br>Priority queue: %{y:,}<extra></extra>"))

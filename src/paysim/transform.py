@@ -55,8 +55,8 @@ BALANCE_FEATURES = [
 FULL_FEATURES = BEHAVIOUR_FEATURES + BALANCE_FEATURES
 
 RULE_COLUMNS = ["rule_account_drain", "rule_dest_not_credited", "rule_large_transfer", "rule_mule_fan_in"]
-RULE_LABELS = {"rule_account_drain": "Account drain", "rule_dest_not_credited": "Recipient not credited",
-               "rule_large_transfer": "Large transfer", "rule_mule_fan_in": "Mule fan-in"}
+RULE_LABELS = {"rule_account_drain": "Account emptied", "rule_dest_not_credited": "Money never arrived",
+               "rule_large_transfer": "Large transfer", "rule_mule_fan_in": "Possible money mule"}
 
 
 def silver_sql(source: str, cfg: MobileRuleConfig = MobileRuleConfig(), score_only: bool = False) -> str:
@@ -135,9 +135,9 @@ SELECT *,
     CAST(rule_account_drain + rule_dest_not_credited + rule_large_transfer + rule_mule_fan_in > 0
          AS TINYINT)                                                         AS rule_flag,
     concat_ws('; ',
-        CASE WHEN rule_account_drain = 1 THEN 'Account Drain' END,
-        CASE WHEN rule_dest_not_credited = 1 THEN 'Recipient Not Credited' END,
-        CASE WHEN rule_large_transfer = 1 THEN 'Large Transfer' END,
-        CASE WHEN rule_mule_fan_in = 1 THEN 'Mule Fan-In' END)               AS rules_triggered
+        CASE WHEN rule_account_drain = 1 THEN 'Account emptied' END,
+        CASE WHEN rule_dest_not_credited = 1 THEN 'Money never arrived' END,
+        CASE WHEN rule_large_transfer = 1 THEN 'Large transfer' END,
+        CASE WHEN rule_mule_fan_in = 1 THEN 'Possible money mule' END)       AS rules_triggered
 FROM controls
 """
