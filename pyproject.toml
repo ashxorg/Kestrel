@@ -1,7 +1,7 @@
 [project]
 name = "control-testing-engine"
 version = "2.0.0"
-description = "Bank transaction anomaly detection and control testing: DuckDB SQL controls, ML triage, a medallion pipeline, a Streamlit console, a FastAPI service and a local-model copilot."
+description = "Find risky payments with simple rules and AI, and see how well each rule works."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

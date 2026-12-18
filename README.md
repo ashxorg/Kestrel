@@ -5,15 +5,7 @@
 ### Finds risky payments fast, using simple rules and AI, and explains every decision in plain English.
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![DuckDB](https://img.shields.io/badge/DuckDB-fast%20local%20database-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org/)
-[![scikit-learn](https://img.shields.io/badge/scikit--learn-AI%20models-F7931E?logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-9--page%20app-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-scoring%20service-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Ollama](https://img.shields.io/badge/Ollama-free%20private%20AI-000000?logo=ollama&logoColor=white)](https://ollama.com/)
-[![Tests](https://img.shields.io/badge/tests-249%20passing-2ea44f)](#how-we-know-it-works)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-**6.36 million payments checked in about 4 minutes on an ordinary laptop** · **97,323 alerts cut to 4,181 cases (96% fewer)** · **99.6% of fraud still caught** · **runs entirely on your computer, free**
 
 ![Overview page](docs/screenshots/overview.png)
 
@@ -36,16 +28,6 @@ It then combines the rules with AI to give every payment a **risk score from 0 t
 - **Checks the data first.** 21 quality checks run before anything else, so bad data never produces misleading results.
 - **Shows its working.** Every number links back to the payments behind it, and every search shows the exact database query it ran.
 - **Private and free.** The optional AI assistant runs on your own computer through [Ollama](https://ollama.com/). There is no internet AI, no account and no cost.
-
-### Useful for every role on a fintech data team
-
-| Role | Where to look |
-|---|---|
-| **Data analyst** | *Ask a Question* lets you type a question in plain English and see the answer, with the exact query it ran. *Review List* exports work lists, and *Try Changes* shows what a rule change would do before it goes live. |
-| **Data scientist** | *How Accurate?* tests on later days the AI has never seen, shows likely ranges for every result, and openly measures why the results look so good (see below). An [AI report](docs/MODEL_CARD.md) is written on every run. |
-| **Data engineer** | *Data Checks* shows each step the data goes through, the quality checks that can stop a bad file, how long each step took, and a record of every run so it can be repeated. |
-| **AI/ML engineer** | The same calculations are used for learning and for live scoring, so the two can't drift apart. The private AI assistant only rewords checked facts and drops any number it makes up. |
-| **Software engineer** | 249 automated tests, automatic checks on every push (Python 3.10 to 3.13), tidy code checks, and an app that never shows an error dump to the user. |
 
 ---
 
@@ -77,7 +59,7 @@ To keep the test fair, the AI **learns from the first 12½ days**, its settings 
 
 ### Why the results look almost perfect, and what to expect in real life
 
-Results this good are a warning sign. In PaySim, fraud almost always **empties the sender's whole balance**, so the balance information nearly gives the answer away. Real bank data won't be this easy. The project measures this openly rather than hiding it:
+In PaySim, fraud almost always **empties the sender's whole balance**, so the balance information nearly gives the answer away. Real bank data won't be this easy, so the AI is also trained without balances for comparison:
 
 | Test | Overall score (0 to 1) |
 |---|---:|
@@ -85,7 +67,7 @@ Results this good are a warning sign. In PaySim, fraud almost always **empties t
 | **AI that can't see balances** (only amount, payment type, time of day and the receiver's recent activity) | **0.5429** |
 | The "account emptied" rule on its own | right 100% of the time, catches 97% of fraud |
 
-**Treat the "no balance data" results as the realistic expectation for a real bank.** Even then, the AI's alerts are right 76% of the time, about 18× as often as the fixed rules. The Overview page, the AI report and the AI assistant all point this out.
+**Treat the "no balance data" results as the realistic expectation for a real bank.** Even then, the AI's alerts are right 76% of the time, about 18× as often as the fixed rules.
 
 ### Which rules are worth keeping
 
@@ -133,7 +115,7 @@ Nine pages, chosen from a bar at the top. It comes in a dark look and a light lo
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/model_lab.png" alt="How Accurate?"/><br/><b>How Accurate?</b> A fair test on unseen days, with likely ranges and an honest look at why the scores are so high.</td>
+<td width="50%"><img src="docs/screenshots/model_lab.png" alt="How Accurate?"/><br/><b>How Accurate?</b> A test on unseen days, with likely ranges and a look at why the scores are so high.</td>
 <td width="50%"><img src="docs/screenshots/pipeline.png" alt="Data Checks"/><br/><b>Data Checks:</b> every step, the number of payments at each one, timings and quality checks.</td>
 </tr>
 <tr>
@@ -280,7 +262,7 @@ make demo      # sample bank data → rules → risk scores
 make paysim    # prepare the PaySim data
 make app       # the app, on port 8501
 make api       # the scoring service, on port 8000 (documentation at /docs)
-make test      # 249 tests, no downloads needed, under two minutes
+make test      # run the tests
 make lint      # tidy-code checks
 ```
 
@@ -333,23 +315,14 @@ Across all 6.36 million payments, a question is answered in 0.5 to 3 seconds, an
 
 ---
 
-## How we know it works
+## Running the tests
 
-**249 automated tests, run on your computer in under two minutes, with no downloads.** They create their own sample data, and the AI is simulated.
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
-| Test file | Tests | What it checks |
-|---|---:|---|
-| `test_pipeline.py` | 53 | Rules fire exactly at their limits, repeated IDs are handled, scores never break, re-runs give identical results |
-| `test_query_engine.py` | 40 | Questions are understood for both kinds of data, unsafe input is rejected, and empty results are explained |
-| `test_console.py` | 39 | **Every page opens correctly with every kind of data** (sample, PaySim, upload) |
-| `test_llm.py` | 27 | The AI must be on this computer, made-up numbers are removed, and ready-made answers work |
-| `test_paysim.py` | 27 | Each step, quality checks stopping bad files, the fair time split, skipping unchanged steps, finding the PaySim file |
-| `test_ui.py` | 20 | Filters, every chart in both looks, and safe display of any text |
-| `test_schema.py` | 16 | File types, column matching, messy dates |
-| `test_simulate.py` | 15 | *Try Changes* matches the real results at the original settings, and every setting moves results the right way |
-| `test_api.py` | 12 | The scoring service accepts good requests and rejects bad ones |
-
-Every push runs the tidy-code checks and the tests on Python 3.10 to 3.13. The same checks can run on your computer before each commit.
+The tests make their own small sample data and stand in for the AI, so they need no downloads and finish in a couple of minutes. The same tests and code checks run on every push.
 
 ---
 
@@ -371,7 +344,7 @@ Every push runs the tidy-code checks and the tests on Python 3.10 to 3.13. The s
 ├── ui/
 │   ├── views/                 # one file per page
 │   └── context.py · charts.py · lab_charts.py · components.py · theme.py · filters.py · state.py
-├── tests/                     # 249 automated tests
+├── tests/                     # automated tests
 ├── docs/                      # screenshots and the AI report
 ├── Makefile · pyproject.toml · .github/workflows/ci.yml
 └── data/ · dataset/           # created results and downloaded files (not stored in git)
@@ -381,13 +354,13 @@ Every push runs the tidy-code checks and the tests on Python 3.10 to 3.13. The s
 
 ## Limits and next steps
 
-- **PaySim is made-up data.** Its numbers show how the method works, not how it would do at a real bank. Quote the "no balance data" results.
+- **PaySim is made-up data.** Its numbers show how the method works, not how it would do at a real bank. The "no balance data" results are the better guide.
 - **The money-mule rule is weak on PaySim** (fewer than 1 in 1,000 alerts are fraud), because receiving accounts in the example data rarely behave like real mule accounts. Looking at networks of who pays whom is the natural next step.
 - **Learning from reviewers.** Reviewers' decisions could be used to keep improving the order of the list, with automatic warnings when patterns change.
-- **Sign-off.** *Try Changes* and the AI report are built for formal model reviews at banks; approval steps could be added on top.
+- **Sign-off.** Approval steps for rule changes could sit on top of *Try Changes* and the AI report.
 
 ---
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE)
