@@ -412,6 +412,12 @@ def _rank_metric(clause: str, pack: Pack = RETAIL) -> str:
 # --------------------------------------------------------------------------- #
 # SQL generation
 # --------------------------------------------------------------------------- #
+def _sql_num(value: float) -> str:
+    """Plain decimal literal (2000000, 9.5) - never scientific notation in audited SQL."""
+    v = float(value)
+    return str(int(v)) if v.is_integer() and abs(v) < 1e15 else repr(v)
+
+
 def _lit(value: str) -> str:
     if not SAFE_ID.match(value):
         raise ValueError(f"Unsafe identifier {value!r}")
@@ -448,7 +454,7 @@ def _where(spec: QuerySpec, has_labels: bool, pack: Pack = RETAIL,
         w.append("(" + " OR ".join(rule_terms) + ")" if len(rule_terms) > 1 else rule_terms[0])
     fields = numeric_fields(pack)
     for fld, op, val in spec.conditions:
-        w.append(f"{fields[fld]} {op} {float(val):g}")
+        w.append(f"{fields[fld]} {op} {_sql_num(val)}")
     if spec.foreign is not None and available("is_foreign", "Foreign/domestic"):
         w.append(f"is_foreign = {int(spec.foreign)}")
     if spec.countries and available("country", "Country"):

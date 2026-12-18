@@ -91,9 +91,9 @@ def _load(root: Path, kind: str, ds_id: str) -> Dataset | None:
                    created_at=m.get("generated_at"))
 
 
-def discover(data_dir: Path = DATA) -> list[Dataset]:
+def discover(data_dir: Path | None = None) -> list[Dataset]:
     """All datasets with a metrics.json, demo first, then PaySim, then uploads (newest first)."""
-    data_dir = Path(data_dir)
+    data_dir = Path(data_dir or DATA)
     found: list[Dataset] = []
     if (data_dir / "scored_transactions.parquet").exists():
         d = _load(data_dir, "demo", "demo")
@@ -109,25 +109,26 @@ def discover(data_dir: Path = DATA) -> list[Dataset]:
     return found
 
 
-def get(ds_id: str, data_dir: Path = DATA) -> Dataset:
+def get(ds_id: str, data_dir: Path | None = None) -> Dataset:
     for d in discover(data_dir):
         if d.id == ds_id:
             return d
     raise KeyError(f"Unknown dataset {ds_id!r}")
 
 
-def new_upload_id(name: str, data_dir: Path = DATA) -> str:
+def new_upload_id(name: str, data_dir: Path | None = None) -> str:
     """A filesystem-safe, unique id derived from a file name."""
     base = re.sub(r"[^a-z0-9]+", "-", Path(name).stem.lower()).strip("-")[:40] or "dataset"
     candidate, i = base, 2
-    while (Path(data_dir) / "uploads" / candidate).exists():
+    while (Path(data_dir or DATA) / "uploads" / candidate).exists():
         candidate, i = f"{base}-{i}", i + 1
     return candidate
 
 
-def delete_upload(ds_id: str, data_dir: Path = DATA) -> None:
+def delete_upload(ds_id: str, data_dir: Path | None = None) -> None:
     if not SAFE_ID.match(ds_id):
         raise ValueError("Invalid dataset id")
+    data_dir = Path(data_dir or DATA)
     target = (Path(data_dir) / "uploads" / ds_id).resolve()
     if target.parent != (Path(data_dir) / "uploads").resolve() or not target.is_dir():
         raise KeyError(ds_id)
