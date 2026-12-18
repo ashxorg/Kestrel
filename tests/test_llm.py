@@ -1,4 +1,4 @@
-"""Optional LLM hook: disabled by default, strict validation, graceful fallback (no network)."""
+"""Local Ollama copilot: discovery, strict validation, grounding and graceful fallback (no network)."""
 
 import io
 import json
@@ -6,86 +6,203 @@ import json
 import pytest
 
 from src import llm
+from src.packs import MOBILE_MONEY
 from src.query_engine import parse_prompt
 
-ENV = {"LLM_API_KEY": "test-key", "LLM_API_BASE": "https://llm.example.test/v1", "LLM_MODEL": "test-model"}
+TAGS = {"models": [{"name": "nomic-embed-text:latest"}, {"name": "llama3.2:3b"}, {"name": "qwen2.5:3b"}]}
 
 
-@pytest.fixture
-def configured(monkeypatch):
-    for k, v in ENV.items():
-        monkeypatch.setenv(k, v)
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _server(chat_content: str | None = None, tags: dict = TAGS, seen: dict | None = None, stream_parts=None):
+    """Fake urlopen serving /api/tags and /api/chat."""
+    def fake(req, timeout=None):
+        url = req.full_url
+        if url.endswith("/api/tags"):
+            return _Resp(json.dumps(tags).encode())
+        body = json.loads(req.data)
+        if seen is not None:
+            seen.setdefault("bodies", []).append(body)
+            seen["url"] = url
+        if body.get("stream"):
+            lines = [json.dumps({"message": {"content": p}, "done": False}) for p in stream_parts or []]
+            lines.append(json.dumps({"message": {"content": ""}, "done": True}))
+            return _Resp(("\n".join(lines) + "\n").encode())
+        return _Resp(json.dumps({"message": {"content": chat_content}}).encode())
+    return fake
 
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for k in (*ENV, "LLM_TIMEOUT_S"):
+    for k in ("OLLAMA_HOST", "OLLAMA_MODEL", "OLLAMA_DISABLED", "OLLAMA_ALLOW_REMOTE", "OLLAMA_TIMEOUT_S"):
         monkeypatch.delenv(k, raising=False)
+    llm._STATUS_CACHE.clear()
+    yield
+    llm._STATUS_CACHE.clear()
 
 
-def _reply(content: str):
-    class Resp(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-    body = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
-    return lambda req, timeout=None: Resp(body)
-
-
-def test_disabled_without_full_configuration(monkeypatch):
-    assert not llm.llm_enabled()
-    monkeypatch.setenv("LLM_API_KEY", "only-a-key")
-    assert not llm.llm_enabled()
-    out = llm.interpret("show critical structuring above $9k")
-    assert out.source == "rules"
-    assert out.spec.to_dict() == parse_prompt("show critical structuring above $9k").to_dict()
-
-
-def test_valid_llm_spec_is_used(configured, monkeypatch):
-    seen = {}
-
-    def fake(req, timeout=None):
-        seen["url"], seen["body"] = req.full_url, json.loads(req.data)
-        return _reply('```json\n{"tiers": ["critical"], "rules": ["structuring"], '
-                      '"conditions": [["amount", ">", 9000]]}\n```')(req)
-    monkeypatch.setattr(llm.urllib.request, "urlopen", fake)
-    out = llm.interpret("anything")
-    assert out.source == "llm"
-    assert out.spec.tiers == ["Critical"] and out.spec.rules == ["structuring"]
-    assert out.spec.conditions == [("amount", ">", 9000.0)]
-    assert seen["url"] == "https://llm.example.test/v1/chat/completions"
-    assert seen["body"]["model"] == "test-model" and seen["body"]["temperature"] == 0
-
-
-@pytest.mark.parametrize("content", [
-    "not json at all",
-    '{"sql": "DROP TABLE scored"}',                       # off-schema field
-    '{"conditions": [["amount; DROP", ">", 1]]}',          # invalid field name
-    '{"intent": "delete"}',
-])
-def test_bad_llm_output_falls_back_to_parser(configured, monkeypatch, content):
-    monkeypatch.setattr(llm.urllib.request, "urlopen", _reply(content))
-    out = llm.interpret("top 10 accounts by velocity spikes")
-    assert out.source == "rules" and out.spec.intent == "top_accounts"
-
-
-def test_network_error_falls_back(configured, monkeypatch):
+def _offline(monkeypatch):
     def boom(req, timeout=None):
-        raise llm.urllib.error.URLError("unreachable")
+        raise llm.urllib.error.URLError("connection refused")
     monkeypatch.setattr(llm.urllib.request, "urlopen", boom)
-    assert llm.interpret("compare rules vs ML recall").spec.intent == "compare"
 
 
-def test_plain_http_endpoint_rejected(configured, monkeypatch):
-    monkeypatch.setenv("LLM_API_BASE", "http://evil.example/v1")
-    monkeypatch.setattr(llm.urllib.request, "urlopen", _reply('{"tiers": ["High"]}'))
-    assert llm.interpret("show high").source == "rules"
+class TestDiscovery:
+    def test_prefers_qwen_and_skips_embedding_models(self):
+        assert llm.pick_model(["nomic-embed-text:latest", "llama3.2:3b", "qwen2.5:3b"]) == "qwen2.5:3b"
+        assert llm.pick_model(["mistral:7b", "phi3:mini"]) == "phi3:mini"
+        assert llm.pick_model(["nomic-embed-text:latest"]) is None
+
+    def test_env_model_must_be_installed(self, monkeypatch):
+        monkeypatch.setenv("OLLAMA_MODEL", "llama3.2")
+        assert llm.pick_model(["llama3.2:3b", "qwen2.5:3b"]) == "llama3.2:3b"
+        monkeypatch.setenv("OLLAMA_MODEL", "gpt-4")
+        assert llm.pick_model(["qwen2.5:3b"]) is None
+
+    def test_status_available(self, monkeypatch):
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server("{}"))
+        st = llm.status(refresh=True)
+        assert st.available and st.model == "qwen2.5:3b" and "qwen2.5:3b" in st.models
+
+    def test_status_offline(self, monkeypatch):
+        _offline(monkeypatch)
+        st = llm.status(refresh=True)
+        assert not st.available and "ollama serve" in st.detail
+
+    def test_no_models_installed(self, monkeypatch):
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server("{}", tags={"models": []}))
+        st = llm.status(refresh=True)
+        assert not st.available and "ollama pull" in st.detail
+
+    def test_disabled_flag(self, monkeypatch):
+        monkeypatch.setenv("OLLAMA_DISABLED", "1")
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server("{}"))
+        assert not llm.status(refresh=True).available
+
+    def test_remote_host_rejected_unless_allowed(self, monkeypatch):
+        monkeypatch.setenv("OLLAMA_HOST", "http://llm.example.com:11434")
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server("{}"))
+        assert not llm.status(refresh=True).available
+        monkeypatch.setenv("OLLAMA_ALLOW_REMOTE", "1")
+        assert llm.status(refresh=True).available
+
+    def test_compose_service_host_is_local(self, monkeypatch):
+        monkeypatch.setenv("OLLAMA_HOST", "http://ollama:11434")
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server("{}"))
+        assert llm.status(refresh=True).available
 
 
-def test_use_llm_false_never_calls_endpoint(configured, monkeypatch):
-    def fail(*a, **k):
-        raise AssertionError("endpoint must not be called")
-    monkeypatch.setattr(llm.urllib.request, "urlopen", fail)
-    assert llm.interpret("show high", use_llm=False).source == "rules"
+class TestInterpret:
+    def test_offline_uses_parser(self, monkeypatch):
+        _offline(monkeypatch)
+        out = llm.interpret("show critical structuring above $9k")
+        assert out.source == "rules"
+        assert out.spec.to_dict() == parse_prompt("show critical structuring above $9k").to_dict()
+
+    def test_valid_spec_from_local_model(self, monkeypatch):
+        seen = {}
+        reply = ('```json\n{"tiers": ["critical"], "rules": ["structuring"], '
+                 '"conditions": [["amount", ">", 9000]], "countries": []}\n```')
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server(reply, seen=seen))
+        out = llm.interpret("anything")
+        assert out.source == "llm"
+        assert out.spec.tiers == ["Critical"] and out.spec.rules == ["structuring"]
+        assert out.spec.conditions == [("amount", ">", 9000.0)]
+        body = seen["bodies"][-1]
+        assert seen["url"] == "http://localhost:11434/api/chat"
+        assert body["model"] == "qwen2.5:3b" and body["format"] == "json"
+        assert body["options"]["temperature"] == 0 and body["stream"] is False
+        assert "<<<anything>>>" in body["messages"][-1]["content"]
+
+    def test_mobile_pack_vocabulary(self, monkeypatch):
+        reply = '{"rules": ["drain", "mule"], "categories": ["transfer"], "accounts": ["c123456789"]}'
+        seen = {}
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server(reply, seen=seen))
+        out = llm.interpret("drained accounts", pack=MOBILE_MONEY)
+        assert out.source == "llm"
+        assert out.spec.rules == ["drain", "mule"] and out.spec.categories == ["TRANSFER"]
+        assert out.spec.accounts == ["C123456789"]
+        assert "rule_account_drain" not in seen["bodies"][-1]["messages"][0]["content"]  # keys, not columns
+        assert "drain" in seen["bodies"][-1]["messages"][0]["content"]
+
+    @pytest.mark.parametrize("content", [
+        "not json at all",
+        '{"sql": "DROP TABLE scored"}',                       # off-schema field
+        '{"conditions": [["amount; DROP", ">", 1]]}',          # invalid field name
+        '{"intent": "delete"}',
+        '{"conditions": ["amount > 5"]}',                     # malformed condition
+    ])
+    def test_bad_output_falls_back(self, monkeypatch, content):
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server(content))
+        out = llm.interpret("top 10 accounts by velocity spikes")
+        assert out.source == "rules" and out.spec.intent == "top_accounts"
+
+    def test_empty_llm_spec_defers_to_parser(self, monkeypatch):
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server("{}"))
+        out = llm.interpret("critical structuring")
+        assert out.source == "rules" and out.spec.tiers == ["Critical"]
+
+    def test_use_llm_false_never_calls_chat(self, monkeypatch):
+        def fail(req, timeout=None):
+            raise AssertionError("must not be called")
+        monkeypatch.setattr(llm.urllib.request, "urlopen", fail)
+        assert llm.interpret("show high", use_llm=False).source == "rules"
+
+    def test_prompt_is_length_capped(self, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server('{"tiers": ["High"]}', seen=seen))
+        llm.interpret("x" * 5000)
+        assert len(seen["bodies"][-1]["messages"][-1]["content"]) < llm.MAX_PROMPT_CHARS + 50
+
+
+ROW = {"txn_id": "PS00000042", "timestamp": "2026-10-20 03:00:00", "account_id": "C1", "counterparty_id": "C2",
+       "amount": 181000.0, "merchant_category": "TRANSFER", "risk_tier": "Critical", "triage_score": 97.0,
+       "ml_fraud_score": 99.1, "rules_triggered": "Account Drain", "audit_reason": "CRITICAL (triage 97/100).",
+       "secret_column": "do not leak"}
+METRICS = {"dataset": {"name": "PaySim", "transactions": 1000, "start": "2026-10-01", "end": "2026-10-31",
+                       "ground_truth_anomalies": 10},
+           "comparison": [{"approach": "Static SQL Rules", "precision": 0.5, "recall": 0.9, "f1": 0.64, "flagged": 18},
+                          {"approach": "Combined Triage", "precision": 0.9, "recall": 0.8, "f1": 0.85, "flagged": 9}],
+           "queue": {"static_rules_queue": 18, "triage_priority_queue": 9, "queue_reduction_pct": 50.0,
+                     "analyst_hours_saved": 0.75},
+           "risk_tiers": {"Critical": {"count": 5}, "High": {"count": 4}, "Medium": {"count": 20},
+                          "Low": {"count": 971}}}
+
+
+class TestNarratives:
+    def test_case_narrative_grounded_facts_only(self, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server("Narrative.", seen=seen))
+        text, source = llm.narrate_case(ROW, MOBILE_MONEY)
+        assert source == "llm" and text == "Narrative."
+        prompt = seen["bodies"][-1]["messages"][-1]["content"]
+        assert "PS00000042" in prompt and "do not leak" not in prompt
+
+    def test_case_narrative_fallback(self, monkeypatch):
+        _offline(monkeypatch)
+        text, source = llm.narrate_case(ROW, MOBILE_MONEY)
+        assert source == "rules" and "PS00000042" in text and "$181,000.00" in text and "Account Drain" in text
+
+    def test_streaming(self, monkeypatch):
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server(stream_parts=["Hello ", "world"]))
+        stream, source = llm.executive_briefing(METRICS, stream=True)
+        assert source == "llm" and "".join(stream) == "Hello world"
+
+    def test_briefing_fallback_uses_metrics(self, monkeypatch):
+        _offline(monkeypatch)
+        text, source = llm.executive_briefing(METRICS)
+        assert source == "rules" and "1,000 transactions" in text and "90.0%" in text
+
+    def test_question_answering(self, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(llm.urllib.request, "urlopen", _server("Nine cases.", seen=seen))
+        text, source = llm.answer_question("How big is the queue?", METRICS)
+        assert source == "llm" and text == "Nine cases."
+        assert '"triage_priority_queue": 9' in seen["bodies"][-1]["messages"][-1]["content"]
+        assert llm.answer_question("", METRICS)[1] == "rules"
