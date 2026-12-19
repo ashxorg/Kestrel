@@ -1,5 +1,5 @@
 [project]
-name = "control-testing-engine"
+name = "kestrel"
 version = "2.0.0"
 description = "Find risky payments with simple rules and AI, and see how well each rule works."
 readme = "README.md"

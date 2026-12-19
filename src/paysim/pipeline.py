@@ -401,7 +401,7 @@ def _importance(con, paths: Paths, bundle: ModelBundle, negatives: int = 60_000)
 def _model_card(paths: Paths, metrics: dict, bundle: ModelBundle) -> None:
     ev, comp = metrics["evaluation"], {r["approach"]: r for r in metrics["comparison"]}
     names = {"train": "Learning days", "valid": "Tuning days", "test": "Test days"}
-    lines = [f"# AI report - mobile money fraud check (version {bundle.meta.get('model_version', '1.0.0')})", "",
+    lines = [f"# Kestrel AI report - mobile money (version {bundle.meta.get('model_version', '1.0.0')})", "",
              f"Created {metrics['generated_at']} by the PaySim steps, version {PIPELINE_VERSION}.", "",
              "## What it is for",
              "Putting mobile money payments in order of fraud risk so staff review the riskiest first. "
@@ -572,7 +572,7 @@ def reevaluate(out_dir: Path | str = DEFAULT_OUT, rules: MobileRuleConfig = Mobi
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description="PaySim / mobile-money control-testing pipeline")
+    ap = argparse.ArgumentParser(description="Kestrel: prepare and check the PaySim mobile money data")
     ap.add_argument("--source", default=None,
                     help="PaySim-shaped CSV / TSV / Parquet file (default: the PaySim CSV found in dataset/)")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="output directory (default data/paysim)")

@@ -1,5 +1,5 @@
 """
-REST API for the control-testing engine.
+REST API for Kestrel.
 
     uvicorn src.api:app --port 8000        # docs at http://localhost:8000/docs
 
@@ -36,7 +36,7 @@ from src.query_engine import describe_spec, run_query, understood
 API_VERSION = "2.0.0"
 SAFE_TXN = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
 
-app = FastAPI(title="Fraud Check API", version=API_VERSION,
+app = FastAPI(title="Kestrel API", version=API_VERSION,
               description="Send payments and get risk scores back, ask questions in plain English, and get case "
                           "write-ups. Runs entirely on this computer: no cloud services, no keys, no cost.")
 

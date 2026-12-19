@@ -1,5 +1,5 @@
 """
-End-to-end control-testing pipeline.
+Kestrel: end-to-end pipeline for the sample bank data.
 
     generate synthetic ledger -> DuckDB SQL controls -> Isolation Forest + triage
     -> data/scored_transactions.parquet + data/metrics.json -> console summary
@@ -66,7 +66,7 @@ def print_summary(metrics: dict, scored: pd.DataFrame, elapsed: float,
     ds, q = metrics["dataset"], metrics["queue"]
     print()
     print(_rule("="))
-    print(" BANK TRANSACTION ANOMALY & CONTROL-TESTING ENGINE - RUN SUMMARY")
+    print(" KESTREL - RUN SUMMARY")
     print(_rule("="))
     print(f" Population tested : {ds['transactions']:,} transactions | {ds['accounts']:,} accounts "
           f"| {ds['start']} -> {ds['end']}")
@@ -196,7 +196,7 @@ def score_dataframe(raw: pd.DataFrame, mapping: dict[str, str | None] | None = N
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Run the end-to-end control-testing pipeline.")
+    parser = argparse.ArgumentParser(description="Kestrel: create the sample bank data and check it.")
     parser.add_argument("--skip-generate", action="store_true",
                         help="Reuse data/transactions.parquet if it exists.")
     parser.add_argument("--data-dir", type=Path, default=None,

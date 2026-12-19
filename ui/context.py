@@ -194,7 +194,7 @@ def _sidebar_filters(ds: registry.Dataset, pack: Pack, has_foreign: bool) -> Fil
 # Build
 # --------------------------------------------------------------------------- #
 def no_data_screen(P: theme.Palette) -> None:
-    st.markdown(C.page_hero("Fraud Check", "There is no data to show yet", ":material/database:"),
+    st.markdown(C.page_hero("Kestrel", "There is no data to show yet", ":material/database:"),
                 unsafe_allow_html=True)
     st.markdown(C.empty_state("Prepare the sample data or the PaySim data, then reload this page."),
                 unsafe_allow_html=True)
@@ -250,7 +250,7 @@ def header(ctx: Ctx, copilot: str | None) -> None:
     if copilot:
         pills.append((copilot, "ai"))
     with st.container(key="app_header"):
-        st.markdown(C.header("Fraud Check",
+        st.markdown(C.header("Kestrel",
                              f"{ctx.pack.name} · spots risky payments using simple rules and AI", pills),
                     unsafe_allow_html=True)
 

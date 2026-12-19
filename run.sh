@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # -----------------------------------------------------------------------------
-# Bank Transaction Anomaly & Control-Testing Engine - one-command runner
+# Kestrel - one-command runner
 #
 #   ./run.sh          generate data -> SQL rules + ML triage -> pytest -> summary
 #   ./run.sh --paysim also build the PaySim medallion run from dataset/ (~8 min)

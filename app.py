@@ -1,5 +1,5 @@
 """
-Fraud Check: spot risky payments with simple rules and AI.
+Kestrel: spot risky payments with simple rules and AI.
 
     streamlit run app.py          (or: python run_app.py)
 
@@ -17,7 +17,7 @@ from src import llm
 from ui import context, state, theme
 from ui.views import byod, copilot, entity, investigate, model_lab, overview, pipeline, queue, whatif
 
-st.set_page_config(page_title="Fraud Check", page_icon=":material/account_balance:", layout="wide",
+st.set_page_config(page_title="Kestrel", page_icon=":material/account_balance:", layout="wide",
                    initial_sidebar_state="expanded")
 
 PAGES = [  # (key, module, title, icon, url path)

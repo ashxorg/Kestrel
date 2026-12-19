@@ -1,6 +1,6 @@
-# AI report - mobile money fraud check (version 1.0.0)
+# Kestrel AI report - mobile money (version 1.0.0)
 
-Created 2026-12-18T18:28:57Z by the PaySim steps, version 2.0.0.
+Created 2026-12-18T23:57:14Z by the PaySim steps, version 2.0.0.
 
 ## What it is for
 Putting mobile money payments in order of fraud risk so staff review the riskiest first. The scores help a person decide - they never replace that decision.

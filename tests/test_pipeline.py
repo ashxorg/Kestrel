@@ -1,5 +1,5 @@
 """
-Test suite for the Bank Transaction Anomaly & Control-Testing Engine.
+Test suite for Kestrel's sample bank data pipeline.
 
 Covers
   * synthetic data schema, volume, determinism and label integrity

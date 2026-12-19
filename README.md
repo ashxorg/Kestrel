@@ -1,8 +1,8 @@
 <div align="center">
 
-# Fraud Check
+# Kestrel
 
-### Finds risky payments fast, using simple rules and AI, and explains every decision in plain English.
+### Spots the few risky payments among millions, using simple rules and AI, and explains every decision in plain English.
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -17,12 +17,14 @@
 
 Banks use **rules** to spot fraud, for example "flag any transfer over $200,000". Rules are easy to understand, but they raise far too many false alarms, and staff waste hours checking payments that are perfectly fine.
 
-Fraud Check answers two simple questions:
+Kestrel answers two simple questions:
 
 1. **Does each rule actually catch fraud?**
 2. **How much staff time does it waste?**
 
 It then combines the rules with AI to give every payment a **risk score from 0 to 100**. It sorts payments into four **risk levels** and writes a **plain-English reason** for each flagged payment, including what to do next.
+
+*The name comes from the kestrel, a small falcon that hovers over a wide field and spots a single mouse moving in the grass.*
 
 - **Works with real-sized data.** The main example is PaySim: 6.36 million mobile-money payments, free from Kaggle. There is also a smaller sample of bank-card data, and you can **upload your own file**.
 - **Checks the data first.** 21 quality checks run before anything else, so bad data never produces misleading results.
@@ -285,7 +287,7 @@ Upload a file on the **Your Data** page, or put a very large one in the `dataset
 
 ## Scoring service (for other systems)
 
-Other programs can send payments to Fraud Check and get risk scores back.
+Other programs can send payments to Kestrel and get risk scores back.
 
 ```bash
 uvicorn src.api:app --port 8000     # interactive documentation at http://localhost:8000/docs

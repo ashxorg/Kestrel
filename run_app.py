@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-One-file launcher for the Bank Transaction Anomaly & Control-Testing Engine.
+One-file launcher for Kestrel.
 
     python run_app.py              # set up (first run only), build data if missing, open the console
     python run_app.py --refresh    # regenerate the demo data and re-score before launching
@@ -142,13 +142,13 @@ def main(argv: list[str]) -> None:
              "-r", str(ROOT / "requirements-dev.txt")])
         run([sys.executable, "-m", "pytest", "-q"])
 
-    step(f"Opening Fraud Check at http://localhost:{args.port}  (press Ctrl+C to stop)")
+    step(f"Opening Kestrel at http://localhost:{args.port}  (press Ctrl+C to stop)")
     cmd = [sys.executable, "-m", "streamlit", "run", str(ROOT / "app.py"),
            "--server.port", str(args.port),
            "--server.headless", "true" if args.no_browser else "false"]
     with contextlib.suppress(KeyboardInterrupt):
         subprocess.run(cmd, cwd=ROOT)
-    print("\nFraud Check stopped.")
+    print("\nKestrel stopped.")
 
 
 if __name__ == "__main__":
